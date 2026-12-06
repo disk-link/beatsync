@@ -37,7 +37,7 @@ import project_builder as pb
 import project_io as pio
 from export_dialog import ExportDialog
 
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -1031,6 +1031,14 @@ class LayersDialog(QDialog):
         form.setVerticalSpacing(8)
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         for pk, pname, lo, hi, step, dec in specs:
+            if lo == 0 and hi == 1 and step == 1 and dec == 0:
+                # 0/1 参数（跟随鼓点触发等）用勾选框，比 0.00 输入框直观
+                box = QCheckBox()
+                box.setChecked(float(self.params.get(pk, lo)) >= 0.5)
+                box.toggled.connect(
+                    lambda checked, k=pk: self.param_changed.emit(k, 1.0 if checked else 0.0))
+                form.addRow(pname, box)
+                continue
             box = QDoubleSpinBox()
             box.setRange(float(lo), float(hi))
             box.setSingleStep(float(step))
