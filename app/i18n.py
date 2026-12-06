@@ -12,6 +12,12 @@ import sys
 LANG = "zh"
 
 EN = {
+    "随风格": "Auto",
+    "经典": "Classic",
+    "版式风格": "Layout style",
+    "配色方案": "Color palette",
+    "配色已切换：": "Palette: ",
+    "风格已切换：": "Style: ",
     # ---- top bar / main window ----
     "beatsync · v%s（PySide6 + Rust 渲染核心）": "beatsync · v%s (PySide6 + Rust render core)",
     "打开音频": "Open audio",

@@ -37,7 +37,7 @@ import project_builder as pb
 import project_io as pio
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -222,7 +222,7 @@ class ExportThread(QThread):
     fail = Signal(str)
 
     def __init__(self, audio, analysis, out_path, layers=None, params=None, lyrics=None,
-                 start_sec=None, end_sec=None, style=None):
+                 start_sec=None, end_sec=None, style=None, palette=None):
         super().__init__()
         self.audio = audio
         self.analysis = analysis
@@ -233,6 +233,7 @@ class ExportThread(QThread):
         self.start_sec = start_sec
         self.end_sec = end_sec
         self.style = style
+        self.palette = palette
         self.ffmpeg = FFMPEG
         self._proc = None
         self._cancel = False
@@ -312,7 +313,7 @@ class ExportThread(QThread):
                              params=self.params, lyrics=self.lyrics,
                              bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                              phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                             style=self.style)
+                             style=self.style, palette=self.palette)
             json_path = EXPORT_JSON
             fps = float(proj.get("fps") or 30.0)
             f0 = int(round(self.start_sec * fps)) if self.start_sec else 0
@@ -748,16 +749,21 @@ LAYERS_DEFAULT["letterbox"] = False
 for _k in ("ghost", "particles", "waveform", "dust", "shake", "rgb_split", "glitch", "zoom_punch"):
     LAYERS_DEFAULT[_k] = False
 
+# 版式（结构不同）与配色（色板不同）分两栏，避免「只换色也当风格」
 STYLE_ITEMS = [
     ("bauhaus", I18N.t("包豪斯")),
-    ("neon", I18N.t("霓虹")),
-    ("acid", I18N.t("酸性")),
-    ("mono", I18N.t("黑白")),
-    ("tape", I18N.t("磁带")),
     ("vhs", I18N.t("录像带")),
     ("hud", "HUD"),
     ("zine", I18N.t("拼贴")),
     ("minimal", I18N.t("极简")),
+]
+PALETTE_ITEMS = [
+    ("", I18N.t("随风格")),
+    ("classic", I18N.t("经典")),
+    ("neon", I18N.t("霓虹")),
+    ("acid", I18N.t("酸性")),
+    ("mono", I18N.t("黑白")),
+    ("tape", I18N.t("磁带")),
 ]
 # 可调数值参数：(分组, [(key, 名称, 最小, 最大, 步长, 小数位)])
 PARAM_ITEMS = [
@@ -1127,6 +1133,29 @@ class BeatDialog(QDialog):
         self.accept()
 
 
+class ElidedLabel(QLabel):
+    """按宽度中间省略的单行标签（QLabel 本身只会硬裁）。"""
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._full = text
+        self.setToolTip(text)
+        self._apply()
+
+    def setText(self, text):  # noqa: N802
+        self._full = text or ""
+        self.setToolTip(self._full)
+        self._apply()
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        self._apply()
+
+    def _apply(self):
+        fm = self.fontMetrics()
+        w = max(20, self.width() - 4)
+        QLabel.setText(self, fm.elidedText(self._full, Qt.ElideMiddle, w))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1139,6 +1168,7 @@ class MainWindow(QMainWindow):
         self.playing = False
         self.layers = dict(LAYERS_DEFAULT)
         self.style = "bauhaus"
+        self.palette = ""
         self.auto_netease = True
         self._net_worker = None
         self._net_pending = False
@@ -1182,10 +1212,11 @@ class MainWindow(QMainWindow):
         badge.setObjectName("Badge")
         head.addWidget(badge)
         head.addSpacing(10)
-        self.lbl_path = QLabel(os.path.basename(self.audio_path))
+        self.lbl_path = ElidedLabel(os.path.basename(self.audio_path))
         self.lbl_path.setObjectName("Path")
         self.lbl_path.setMinimumWidth(0)
         self.lbl_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.lbl_path.setStyleSheet("font-size:14px;")
         head.addWidget(self.lbl_path, 1)
         self.btn_open = QPushButton(I18N.t("打开音频"))
         self.btn_open.clicked.connect(self.open_audio)
@@ -1221,11 +1252,22 @@ class MainWindow(QMainWindow):
         head.addWidget(self.btn_layers)
         self.cmb_style = QComboBox()
         for _key, _label in STYLE_ITEMS:
-            self.cmb_style.addItem(I18N.t("风格：") + _label, _key)
+            self.cmb_style.addItem(_label, _key)
+        self.cmb_style.setToolTip(I18N.t("版式风格"))
+        self.cmb_style.setMaximumWidth(130)
         _keys = [k for k, _ in STYLE_ITEMS]
         self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
         self.cmb_style.currentIndexChanged.connect(self._on_style_changed)
         head.addWidget(self.cmb_style)
+        self.cmb_palette = QComboBox()
+        for _key, _label in PALETTE_ITEMS:
+            self.cmb_palette.addItem(_label, _key)
+        self.cmb_palette.setToolTip(I18N.t("配色方案"))
+        self.cmb_palette.setMaximumWidth(120)
+        _pkeys = [k for k, _ in PALETTE_ITEMS]
+        self.cmb_palette.setCurrentIndex(_pkeys.index(self.palette) if self.palette in _pkeys else 0)
+        self.cmb_palette.currentIndexChanged.connect(self._on_palette_changed)
+        head.addWidget(self.cmb_palette)
         self.cmb_lang = QComboBox()
         self.cmb_lang.addItem("中文", "zh")
         self.cmb_lang.addItem("English", "en")
@@ -1353,6 +1395,11 @@ class MainWindow(QMainWindow):
         keys = [k for k, _ in STYLE_ITEMS]
         return raw if raw in keys else "bauhaus"
 
+    @staticmethod
+    def _coerce_palette(raw):
+        keys = [k for k, _ in PALETTE_ITEMS]
+        return raw if raw in keys else ""
+
     def _load_ui_state(self):
         try:
             with open(UI_STATE, "r", encoding="utf-8") as f:
@@ -1362,7 +1409,11 @@ class MainWindow(QMainWindow):
                     self.layers[k] = bool(st["layers"][k])
             self.bpm_scale = float(st.get("bpm_scale") or 1.0)
             self.phase_nudge = float(st.get("phase_nudge") or 0.0)
-            self.style = self._coerce_style(st.get("style"))
+            raw_style = st.get("style")
+            self.palette = self._coerce_palette(st.get("palette"))
+            if not self.palette and raw_style in [k for k, _ in PALETTE_ITEMS]:
+                self.palette = raw_style
+            self.style = self._coerce_style(raw_style)
             self.auto_netease = bool(st.get("auto_netease", True))
             fp = st.get("ffmpeg")
             if isinstance(fp, str) and os.path.exists(fp):
@@ -1400,7 +1451,8 @@ class MainWindow(QMainWindow):
                 json.dump({"layers": self.layers, "params": self.params,
                            "lyrics_path": self.lyrics_path,
                            "bpm_scale": self.bpm_scale, "phase_nudge": self.phase_nudge,
-                           "style": self.style, "auto_netease": self.auto_netease,
+                           "style": self.style, "palette": self.palette,
+                           "auto_netease": self.auto_netease,
                            "lang": "en" if I18N.is_en() else "zh",
                            "ffmpeg": FFMPEG},
                           f, ensure_ascii=False, indent=1)
@@ -1562,7 +1614,7 @@ class MainWindow(QMainWindow):
                                   layers=self.layers, params=self.params, lyrics=self.lyrics,
                                   bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                                   phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                                  style=self.style)
+                                  style=self.style, palette=self.palette)
             self._write_preview()
         except Exception as e:  # noqa: BLE001
             self.lbl_status.setText(I18N.t("工程生成失败: %s") % e)
@@ -1575,6 +1627,15 @@ class MainWindow(QMainWindow):
         self._save_ui_state()
         self._rebuild_project()
         self.lbl_status.setText(I18N.t("风格已切换：") + self.cmb_style.currentText())
+
+    def _on_palette_changed(self, idx):
+        key = self.cmb_palette.itemData(idx)
+        if key is None or key == self.palette:
+            return
+        self.palette = key
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText(I18N.t("配色已切换：") + self.cmb_palette.currentText())
 
     def open_layers(self):
         old = getattr(self, "_layers_dlg", None)
@@ -1619,6 +1680,7 @@ class MainWindow(QMainWindow):
             "bpm_scale": self.bpm_scale,
             "phase_nudge": self.phase_nudge,
             "style": self.style,
+            "palette": self.palette,
             "slice_start": 0.0,
             "slice_end": None,
         }
@@ -1629,9 +1691,12 @@ class MainWindow(QMainWindow):
         self.bpm_scale = float(st.get("bpm_scale") or 1.0)
         self.phase_nudge = float(st.get("phase_nudge") or 0.0)
         self.style = self._coerce_style(st.get("style"))
+        self.palette = self._coerce_palette(st.get("palette"))
         if hasattr(self, "cmb_style"):
             _keys = [k for k, _ in STYLE_ITEMS]
             self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
+            _pkeys = [k for k, _ in PALETTE_ITEMS]
+            self.cmb_palette.setCurrentIndex(_pkeys.index(self.palette) if self.palette in _pkeys else 0)
         self.lyrics = st.get("lyrics")
         self.lyrics_path = st.get("lyrics_path")
         self._lyrics_audio = self.audio_path if self.lyrics is not None else None
@@ -1903,7 +1968,7 @@ class MainWindow(QMainWindow):
         th = ExportThread(self.audio_path, self.analysis, job["out"], layers=dict(self.layers),
                           params=dict(self.params), lyrics=self.lyrics,
                           start_sec=job.get("start"), end_sec=job.get("end"),
-                          style=self.style)
+                          style=self.style, palette=self.palette)
         # 让核心拿到同一套 BPM 校正
         th.bpm_scale = self.bpm_scale
         th.phase_nudge = self.phase_nudge
@@ -1993,6 +2058,11 @@ def main():
         k = raw_args.index("--style")
         if k + 1 < len(raw_args):
             style = raw_args[k + 1]
+    palette = ""
+    if "--palette" in raw_args:
+        k = raw_args.index("--palette")
+        if k + 1 < len(raw_args):
+            palette = raw_args[k + 1]
     # --style 会和 Qt 自己的 -style 冲突：建 QApplication 前先剔掉
     qt_args = [sys.argv[0]]
     skip = False
@@ -2000,7 +2070,7 @@ def main():
         if skip:
             skip = False
             continue
-        if a in ("--style", "--lang"):
+        if a in ("--style", "--palette", "--lang"):
             skip = True
             continue
         qt_args.append(a)
@@ -2048,7 +2118,7 @@ def main():
         a = Analysis(target_audio)
         th = ExportThread(target_audio, a, os.path.abspath(export),
                           layers=None, params=None, lyrics=None,
-                          start_sec=start_sec, end_sec=end_sec, style=style)
+                          start_sec=start_sec, end_sec=end_sec, style=style, palette=palette)
         res = {"ok": None, "err": None}
         th.done.connect(lambda path: res.update(ok=path))
         th.fail.connect(lambda msg: res.update(err=msg))

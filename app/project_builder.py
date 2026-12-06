@@ -140,7 +140,7 @@ def split_title(path: str):
 def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dict | None = None,
           params: dict | None = None, lyrics: list | None = None,
           bpm: float | None = None, phase: float | None = None,
-          style: str | None = None) -> dict:
+          style: str | None = None, palette: str | None = None) -> dict:
     import analysis as _an
     frames = int(a.duration * FPS)
     spec, bands = _an.frame_spec(a, int(FPS), frames + 1)
@@ -165,8 +165,9 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
         # 内置词表只属于 MONEY IN MY POCKET；别的歌不该被硬套上
         "lyrics": lyric_rows,
         "lyrics_builtin": builtin,
-        # 视觉风格：bauhaus / neon / acid / mono / tape
+        # 版式风格：bauhaus / vhs / hud / zine / minimal；配色另存
         "style": style or "bauhaus",
+        "palette": palette or "",
         "env": frame_env(a),
         "onsets": onsets,
         "spec": spec,

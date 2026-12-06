@@ -101,8 +101,8 @@ fn lay_of(style: &str) -> Lay {
     }
 }
 
-fn style_schemes(style: &str) -> [(Rgb, Rgb, Rgb); 5] {
-    match style {
+fn palette_schemes(pal: &str) -> [(Rgb, Rgb, Rgb); 5] {
+    match pal {
         "neon" => [
             (NEON_DARK, NEON_PAPER, NEON_CYAN),
             (NEON_NIGHT, NEON_CYAN, NEON_MAGENTA),
@@ -163,9 +163,35 @@ fn style_schemes(style: &str) -> [(Rgb, Rgb, Rgb); 5] {
     }
 }
 
-/// 背景变体重映射：不同风格有各自顺眼的 6 种底
-fn style_bg(style: &str, bi: usize) -> usize {
-    let order: [usize; 6] = match style {
+/// 解析配色：palette 优先；为空则跟随布局风格（旧工程 style=neon/acid/... 也兼容）
+fn palette_of(style: &str, pal: Option<&str>) -> &'static str {
+    match pal.unwrap_or("") {
+        "classic" => "classic",
+        "neon" => "neon",
+        "acid" => "acid",
+        "mono" => "mono",
+        "tape" => "tape",
+        "vhs" => "vhs",
+        "hud" => "hud",
+        "zine" => "zine",
+        "minimal" => "minimal",
+        _ => match style {
+            "vhs" => "vhs",
+            "hud" => "hud",
+            "zine" => "zine",
+            "minimal" => "minimal",
+            "neon" => "neon",
+            "acid" => "acid",
+            "mono" => "mono",
+            "tape" => "tape",
+            _ => "classic",
+        },
+    }
+}
+
+/// 背景变体重映射：不同配色有各自顺眼的 6 种底
+fn bg_variant(pal: &str, bi: usize) -> usize {
+    let order: [usize; 6] = match pal {
         "neon" => [3, 2, 5, 4, 0, 1],
         "acid" => [1, 4, 0, 2, 3, 5],
         "mono" => [0, 5, 2, 0, 3, 5],
@@ -348,9 +374,12 @@ struct Project {
     title: Option<String>,
     #[serde(default)]
     artist: Option<String>,
-    /// 视觉风格（bauhaus / neon / acid / mono / tape），缺省=包豪斯
+    /// 版式风格（bauhaus / vhs / hud / zine / minimal），缺省=包豪斯
     #[serde(default)]
     style: Option<String>,
+    /// 配色（classic / neon / acid / mono / tape），缺省=跟随风格
+    #[serde(default)]
+    palette: Option<String>,
 }
 
 fn default_bands() -> u32 {
@@ -1541,8 +1570,9 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let bar = (beat / 4.0).floor() as i64;
     let bar_local = (beat - bar as f64 * 4.0) as f32;
     let style = p.style.as_deref().unwrap_or("bauhaus");
-    let bi = style_bg(style, bar.rem_euclid(6) as usize);
-    let (bg, ink, accent) = style_schemes(style)[bar.rem_euclid(5) as usize];
+    let pal = palette_of(style, p.palette.as_deref());
+    let bi = bg_variant(pal, bar.rem_euclid(6) as usize);
+    let (bg, ink, accent) = palette_schemes(pal)[bar.rem_euclid(5) as usize];
     let lay = lay_of(style);
     let pulse = onset_pulse(p, gf);
     let beat_frames = (per * p.fps) as f32;
