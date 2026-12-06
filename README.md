@@ -1,5 +1,8 @@
 # beatsync
 
+![release](https://img.shields.io/github/v/release/disk-link/beatsync?label=release) ![license](https://img.shields.io/github/license/disk-link/beatsync)
+
+
 把一首歌变成卡点 MV 的桌面工具：读取音频的 BPM / 拍位 / 起音 / 频谱，用 Rust 渲染核心逐帧画出包豪斯风格的动态画面，再交给 ffmpeg 编码成 1080p 视频。歌词、画面风格、每个图层的参数都能在界面里调。
 
 > Beat-synced music video generator for Windows: PySide6 GUI + a tiny-skia Rust render core, five visual styles, per-layer controls, LRC / NetEase lyrics, and parallel 1080p export.
@@ -111,3 +114,8 @@ screenshots/
 ## 许可
 
 代码 MIT（见 [LICENSE](LICENSE)）。字体许可见 LICENSE 末尾说明。
+
+
+## 许可
+
+代码 MIT；随仓库分发的字体许可与演示媒体说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
