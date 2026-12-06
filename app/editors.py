@@ -1,7 +1,11 @@
 """两个编辑对话框：分段/分镜、歌词逐行编辑。"""
 import math
+import os
 
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QColorDialog
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 import i18n as I18N
@@ -13,22 +17,25 @@ PALETTES = [("", I18N.t("跟随全局")), ("classic", I18N.t("经典")), ("neon"
 
 
 class SectionsDialog(QDialog):
-    def __init__(self, sections, period, duration, parent=None):
+    def __init__(self, sections, period, duration, parent=None, layers_editor=None):
         super().__init__(parent)
         self.setWindowTitle(I18N.t("分段 / 分镜"))
         self.resize(760, 460)
         self._period = max(0.1, float(period))
         self._duration = max(1.0, float(duration))
+        self._layers_editor = layers_editor if callable(layers_editor) else None
+        self._loading = True
         v = QVBoxLayout(self)
         tip = QLabel(I18N.t("从「起始秒」起切换版式/配色；留空=跟随全局。适合按段落切换视觉。"))
         tip.setWordWrap(True)
         v.addWidget(tip)
 
-        self.table = QTableWidget(0, 3, self)
-        self.table.setHorizontalHeaderLabels([I18N.t("起始秒"), I18N.t("版式"), I18N.t("配色")])
+        self.table = QTableWidget(0, 4, self)
+        self.table.setHorizontalHeaderLabels([I18N.t("起始秒"), I18N.t("版式"), I18N.t("配色"), I18N.t("特效")])
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 110)
-        self.table.setColumnWidth(1, 220)
+        self.table.setColumnWidth(0, 100)
+        self.table.setColumnWidth(1, 190)
+        self.table.setColumnWidth(2, 170)
         v.addWidget(self.table, 1)
 
         row = QHBoxLayout()
@@ -57,7 +64,9 @@ class SectionsDialog(QDialog):
         v.addWidget(bb)
 
         for sec in sections or []:
-            self._add_row(float(sec.get("start", 0)), sec.get("style") or "", sec.get("palette") or "")
+            self._add_row(float(sec.get("start", 0)), sec.get("style") or "",
+                          sec.get("palette") or "", sec.get("layers"))
+        self._loading = False
 
     def _next_start(self):
         if self.table.rowCount() == 0:
@@ -72,7 +81,7 @@ class SectionsDialog(QDialog):
         except ValueError:
             return 0.0
 
-    def _add_row(self, start=0.0, style="", palette=""):
+    def _add_row(self, start=0.0, style="", palette="", layers=None):
         r = self.table.rowCount()
         self.table.insertRow(r)
         self.table.setItem(r, 0, QTableWidgetItem(f"{start:g}"))
@@ -86,6 +95,39 @@ class SectionsDialog(QDialog):
             cp.addItem(lab, k)
         cp.setCurrentIndex(max(0, [k for k, _ in PALETTES].index(palette) if palette in [k for k, _ in PALETTES] else 0))
         self.table.setCellWidget(r, 2, cp)
+
+        cl = QComboBox()
+        cl.addItem(I18N.t("跟随全局"), "")
+        cl.addItem(I18N.t("自定义"), "custom")
+        cl.setEnabled(self._layers_editor is not None)
+        if layers:
+            cl.setCurrentIndex(1)
+            self.table.item(r, 0).setData(Qt.UserRole, dict(layers))
+        cl.activated.connect(lambda _i, cb=cl: self._edit_layers(self._row_of(cb)))
+        self.table.setCellWidget(r, 3, cl)
+
+    def _row_of(self, widget):
+        for r in range(self.table.rowCount()):
+            if self.table.cellWidget(r, 3) is widget:
+                return r
+        return -1
+
+    def _edit_layers(self, row):
+        if not self._layers_editor or row < 0:
+            return
+        cl = self.table.cellWidget(row, 3)
+        if cl is None:
+            return
+        if cl.currentData() != "custom":
+            cl.setCurrentIndex(0)
+            return
+        base = self.table.item(row, 0).data(Qt.UserRole)
+        result = self._layers_editor(base)
+        if result is None:
+            if not base:
+                cl.setCurrentIndex(0)
+            return
+        self.table.item(row, 0).setData(Qt.UserRole, dict(result))
 
     def _del_row(self):
         r = self.table.currentRow()
@@ -112,7 +154,14 @@ class SectionsDialog(QDialog):
             pcb = self.table.cellWidget(r, 2)
             style = scb.currentData() if scb else ""
             palette = pcb.currentData() if pcb else ""
-            out.append({"start": round(t, 3), "style": style or "", "palette": palette or ""})
+            cl = self.table.cellWidget(r, 3)
+            custom = cl.currentData() == "custom" if cl else False
+            item = {"start": round(t, 3), "style": style or "", "palette": palette or ""}
+            if custom:
+                layers = self.table.item(r, 0).data(Qt.UserRole)
+                if isinstance(layers, dict) and layers:
+                    item["layers"] = layers
+            out.append(item)
         out.sort(key=lambda x: x["start"])
         return out
 
@@ -218,3 +267,86 @@ class LyricsDialog(QDialog):
             out.append({"t": round(max(0.0, t), 3), "en": en or zh, "zh": zh})
         out.sort(key=lambda x: x["t"])
         return out
+
+
+DEFAULT_COLORS = ["#F1E9DA", "#111111", "#E03C31", "#F2B705"]
+
+
+class CustomPaletteDialog(QDialog):
+    """自定义配色：纸/墨/强调/次强调，可从封面提取。"""
+
+    def __init__(self, colors, cover_path=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(I18N.t("自定义配色"))
+        self.resize(520, 260)
+        self.colors = list(colors or [])[:4]
+        while len(self.colors) < 4:
+            self.colors.append(DEFAULT_COLORS[len(self.colors)])
+        self._cover = cover_path
+        v = QVBoxLayout(self)
+        tip = QLabel(I18N.t("四个颜色：纸色、墨色、强调色、次强调色。点色块改颜色，或从封面自动提取。"))
+        tip.setWordWrap(True)
+        v.addWidget(tip)
+
+        row = QHBoxLayout()
+        self._btns = []
+        labels = [I18N.t("纸色"), I18N.t("墨色"), I18N.t("强调"), I18N.t("次强调")]
+        for i in range(4):
+            col = QVBoxLayout()
+            b = QPushButton()
+            b.setFixedSize(96, 64)
+            b.clicked.connect(lambda _=False, idx=i: self._pick(idx))
+            self._btns.append(b)
+            col.addWidget(b)
+            lab = QLabel(labels[i])
+            lab.setAlignment(Qt.AlignCenter)
+            col.addWidget(lab)
+            row.addLayout(col)
+        row.addStretch(1)
+        v.addSpacing(8)
+        v.addLayout(row)
+
+        h = QHBoxLayout()
+        self.btn_cover = QPushButton(I18N.t("从封面提取"))
+        self.btn_cover.setEnabled(bool(self._cover))
+        self.btn_cover.clicked.connect(self._from_cover)
+        h.addWidget(self.btn_cover)
+        if self._cover:
+            h.addWidget(QLabel(I18N.t("封面：") + os.path.basename(self._cover)))
+        h.addStretch(1)
+        v.addLayout(h)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
+        bb.button(QDialogButtonBox.Ok).setText(I18N.t("确定"))
+        bb.button(QDialogButtonBox.Cancel).setText(I18N.t("取消"))
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self._refresh()
+
+    def _refresh(self):
+        for i, b in enumerate(self._btns):
+            c = self.colors[i]
+            b.setStyleSheet("background:%s;border:2px solid #444;border-radius:8px;" % c)
+            b.setToolTip(c)
+
+    def _pick(self, idx):
+        c = QColorDialog.getColor(QColor(self.colors[idx]), self, I18N.t("选择颜色"))
+        if c.isValid():
+            self.colors[idx] = c.name().upper()
+            self._refresh()
+
+    def _from_cover(self):
+        if not self._cover:
+            return
+        try:
+            import cover_palette as covpal
+            cols = covpal.extract_palette(self._cover)
+            if len(cols) >= 4:
+                self.colors = cols[:4]
+                self._refresh()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def result_colors(self):
+        return list(self.colors)

@@ -27,10 +27,12 @@ from netease_ui import (NeteaseDialog, NeteaseFetchWorker, NeteaseWorker, _NET_T
 import project_builder as pb
 import project_io as pio
 import presets as prs
-from editors import LyricsDialog, SectionsDialog
+import lyrics_netease as lnet
+import cover_palette as covpal
+from editors import LyricsDialog, SectionsDialog, CustomPaletteDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.5.0"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -324,7 +326,10 @@ class ExportThread(QThread):
                              params=self.params, lyrics=self.lyrics,
                              bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                              phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                             style=self.style, palette=self.palette, sections=self.sections)
+                             style=self.style, palette=self.palette, sections=self.sections,
+                             title=self.title or None, artist=self.artist or None,
+                             album=self.album or None, year=self.year or None,
+                             palette_colors=(self.custom_colors if self.palette == "custom" else None))
             json_path = EXPORT_JSON
             fps = float(proj.get("fps") or 30.0)
             f0 = int(round(self.start_sec * fps)) if self.start_sec else 0
@@ -775,6 +780,7 @@ PALETTE_ITEMS = [
     ("acid", I18N.t("酸性")),
     ("mono", I18N.t("黑白")),
     ("tape", I18N.t("磁带")),
+    ("custom", I18N.t("自定义…")),
 ]
 # 可调数值参数：(分组, [(key, 名称, 最小, 最大, 步长, 小数位)])
 PARAM_ITEMS = [
@@ -913,6 +919,8 @@ try:
 except OSError:
     _STATE_DIR = tempfile.gettempdir()
 UI_STATE = os.path.join(_STATE_DIR, "ui-state.json")
+COVERS_DIR = os.path.join(_STATE_DIR, "covers")
+DEFAULT_CUSTOM_COLORS = ["#F1E9DA", "#111111", "#E03C31", "#F2B705"]
 
 
 class LayersDialog(QDialog):
@@ -922,7 +930,7 @@ class LayersDialog(QDialog):
     param_changed = Signal(str, float)
     bulk_changed = Signal(dict)
 
-    def __init__(self, layers: dict, params: dict, parent=None):
+    def __init__(self, layers: dict, params: dict, parent=None, confirm=False):
         super().__init__(parent)
         self.setWindowTitle(I18N.t("画面图层与参数"))
         self.setModal(False)
@@ -986,8 +994,12 @@ class LayersDialog(QDialog):
         row2.addWidget(b_all)
         row2.addWidget(b_none)
         row2.addStretch(1)
+        if confirm:
+            b_ok = QPushButton(I18N.t("确定"))
+            b_ok.setObjectName("Primary")
+            b_ok.clicked.connect(self.accept)
+            row2.addWidget(b_ok)
         b_close = QPushButton(I18N.t("关闭"))
-        b_close.setObjectName("Primary")
         b_close.clicked.connect(self.close)
         row2.addWidget(b_close)
         outer.addLayout(row2)
@@ -1182,6 +1194,12 @@ class MainWindow(QMainWindow):
         self.style = "bauhaus"
         self.palette = ""
         self.sections = []
+        self.title = ""
+        self.artist = ""
+        self.album = ""
+        self.year = ""
+        self.cover_path = None
+        self.custom_colors = list(DEFAULT_CUSTOM_COLORS)
         self.auto_netease = True
         self._net_worker = None
         self._net_pending = False
@@ -1242,6 +1260,9 @@ class MainWindow(QMainWindow):
         pmenu.addAction(I18N.t("工程另存为…\tCtrl+Shift+S"), self.save_project_as)
         pmenu.addSeparator()
         pmenu.addAction(I18N.t("选择 ffmpeg…"), self.choose_ffmpeg)
+        pmenu.addSeparator()
+        pmenu.addAction(I18N.t("从网易云填充歌曲信息…"), self.fetch_song_meta)
+        pmenu.addAction(I18N.t("从封面提取配色…"), self.palette_from_cover)
         self.btn_project.setMenu(pmenu)
         head.addWidget(self.btn_project)
         self.btn_lyrics = QPushButton(I18N.t("歌词"))
@@ -1433,6 +1454,13 @@ class MainWindow(QMainWindow):
             self.phase_nudge = float(st.get("phase_nudge") or 0.0)
             raw_style = st.get("style")
             self.palette = self._coerce_palette(st.get("palette"))
+            self.title = st.get("title") or ""
+            self.artist = st.get("artist") or ""
+            self.album = st.get("album") or ""
+            self.year = st.get("year") or ""
+            cols = st.get("custom_colors")
+            self.custom_colors = list(cols) if isinstance(cols, list) and len(cols) >= 4 else list(DEFAULT_CUSTOM_COLORS)
+            self.cover_path = st.get("cover_path") or None
             if not self.palette and raw_style in [k for k, _ in PALETTE_ITEMS]:
                 self.palette = raw_style
             self.style = self._coerce_style(raw_style)
@@ -1476,6 +1504,10 @@ class MainWindow(QMainWindow):
                            "bpm_scale": self.bpm_scale, "phase_nudge": self.phase_nudge,
                            "style": self.style, "palette": self.palette,
                            "sections": self.sections,
+                           "title": self.title, "artist": self.artist,
+                           "album": self.album, "year": self.year,
+                           "custom_colors": self.custom_colors,
+                           "cover_path": self.cover_path,
                            "auto_netease": self.auto_netease,
                            "lang": "en" if I18N.is_en() else "zh",
                            "ffmpeg": FFMPEG},
@@ -1638,7 +1670,10 @@ class MainWindow(QMainWindow):
                                   layers=self.layers, params=self.params, lyrics=self.lyrics,
                                   bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                                   phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                                  style=self.style, palette=self.palette, sections=self.sections)
+                                  style=self.style, palette=self.palette, sections=self.sections,
+                             title=self.title or None, artist=self.artist or None,
+                             album=self.album or None, year=self.year or None,
+                             palette_colors=(self.custom_colors if self.palette == "custom" else None))
             self._write_preview()
         except Exception as e:  # noqa: BLE001
             self.lbl_status.setText(I18N.t("工程生成失败: %s") % e)
@@ -1656,10 +1691,79 @@ class MainWindow(QMainWindow):
         key = self.cmb_palette.itemData(idx)
         if key is None or key == self.palette:
             return
+        if key == "custom" and not self._open_custom_palette():
+            # 取消：回到原来的选择
+            self.cmb_palette.blockSignals(True)
+            keys = [k for k, _ in PALETTE_ITEMS]
+            self.cmb_palette.setCurrentIndex(keys.index(self.palette) if self.palette in keys else 0)
+            self.cmb_palette.blockSignals(False)
+            return
         self.palette = key
         self._save_ui_state()
         self._rebuild_project()
         self.lbl_status.setText(I18N.t("配色已切换：") + self.cmb_palette.currentText())
+
+    # ---------- 自定义配色 / 歌曲信息 ----------
+    def _open_custom_palette(self, colors=None):
+        dlg = CustomPaletteDialog(colors or self.custom_colors, self.cover_path, self)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        self.custom_colors = dlg.result_colors()
+        self._save_ui_state()
+        return True
+
+    def palette_from_cover(self):
+        if not self.cover_path or not os.path.exists(self.cover_path):
+            self.lbl_status.setText(I18N.t("还没有封面：先「从网易云填充歌曲信息」"))
+            return
+        try:
+            self.custom_colors = covpal.extract_palette(self.cover_path)
+        except Exception as exc:  # noqa: BLE001
+            self.lbl_status.setText(I18N.t("封面提取失败：") + str(exc))
+            return
+        self.palette = "custom"
+        keys = [k for k, _ in PALETTE_ITEMS]
+        self.cmb_palette.blockSignals(True)
+        self.cmb_palette.setCurrentIndex(keys.index("custom"))
+        self.cmb_palette.blockSignals(False)
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText(I18N.t("已从封面提取配色：") + " ".join(self.custom_colors))
+
+    def fetch_song_meta(self):
+        if not self.audio_path:
+            self.lbl_status.setText(I18N.t("先打开音频"))
+            return
+        title, artist = pb.split_title(self.audio_path)
+        self.lbl_status.setText(I18N.t("正在网易云搜索：") + title)
+        try:
+            info = lnet.fetch_track_info(title, artist)
+        except Exception as exc:  # noqa: BLE001
+            self.lbl_status.setText(I18N.t("网易云请求失败：") + str(exc))
+            return
+        if not info:
+            self.lbl_status.setText(I18N.t("网易云没找到这首歌的信息"))
+            return
+        self.title = info.get("name") or title
+        self.artist = info.get("artists") or artist
+        self.album = info.get("album") or ""
+        self.year = info.get("year") or ""
+        cover = info.get("cover") or ""
+        if cover:
+            try:
+                self.cover_path = lnet.download_cover(cover, COVERS_DIR, info.get("id"))
+            except Exception:  # noqa: BLE001
+                self.cover_path = None
+        self._save_ui_state()
+        self._rebuild_project()
+        msg = I18N.t("已填充：") + f"{self.title} — {self.artist}"
+        if self.album:
+            msg += f" · {self.album}"
+        if self.year:
+            msg += f" ({self.year})"
+        if self.cover_path:
+            msg += " · 封面已下载"
+        self.lbl_status.setText(msg)
 
     # ---------- 外观预设 ----------
     def _build_preset_menu(self):
@@ -1747,12 +1851,27 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText(I18N.t("预设已导出：") + os.path.basename(path))
 
     # ---------- 分段 / 分镜 ----------
+    def _edit_section_layers(self, base):
+        """给单个分段编辑图层开关；返回完整 dict，取消返回 None。"""
+        merged = dict(self.layers)
+        if base:
+            for k, v in base.items():
+                if k in merged:
+                    merged[k] = bool(v)
+        dlg = LayersDialog(merged, self.params, self, confirm=True)
+        dlg.setModal(True)
+        dlg.changed.connect(lambda k, v: merged.__setitem__(k, v))
+        dlg.bulk_changed.connect(lambda d: merged.update(d))
+        if dlg.exec() == QDialog.Accepted:
+            return dict(merged)
+        return None
+
     def open_sections(self):
         if not self.analysis:
             self.lbl_status.setText(I18N.t("先打开音频再分段"))
             return
         period = 60.0 / max(1e-6, self.analysis.bpm * max(1e-6, self.bpm_scale))
-        dlg = SectionsDialog(self.sections, period, self.analysis.duration, self)
+        dlg = SectionsDialog(self.sections, period, self.analysis.duration, self, layers_editor=self._edit_section_layers)
         if dlg.exec():
             self.sections = dlg.result_sections()
             self._save_ui_state()
@@ -1822,6 +1941,9 @@ class MainWindow(QMainWindow):
             "style": self.style,
             "palette": self.palette,
             "sections": self.sections,
+            "title": self.title, "artist": self.artist,
+            "album": self.album, "year": self.year,
+            "custom_colors": self.custom_colors, "cover_path": self.cover_path,
             "slice_start": 0.0,
             "slice_end": None,
         }
@@ -1834,6 +1956,13 @@ class MainWindow(QMainWindow):
         self.style = self._coerce_style(st.get("style"))
         self.palette = self._coerce_palette(st.get("palette"))
         self.sections = st.get("sections") or []
+        self.title = st.get("title") or ""
+        self.artist = st.get("artist") or ""
+        self.album = st.get("album") or ""
+        self.year = st.get("year") or ""
+        cols = st.get("custom_colors")
+        self.custom_colors = list(cols) if isinstance(cols, list) and len(cols) >= 4 else list(DEFAULT_CUSTOM_COLORS)
+        self.cover_path = st.get("cover_path") or None
         if hasattr(self, "cmb_style"):
             _keys = [k for k, _ in STYLE_ITEMS]
             self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
@@ -2110,7 +2239,10 @@ class MainWindow(QMainWindow):
         th = ExportThread(self.audio_path, self.analysis, job["out"], layers=dict(self.layers),
                           params=dict(self.params), lyrics=self.lyrics,
                           start_sec=job.get("start"), end_sec=job.get("end"),
-                          style=self.style, palette=self.palette, sections=self.sections)
+                          style=self.style, palette=self.palette, sections=self.sections,
+                             title=self.title or None, artist=self.artist or None,
+                             album=self.album or None, year=self.year or None,
+                             palette_colors=(self.custom_colors if self.palette == "custom" else None))
         # 让核心拿到同一套 BPM 校正
         th.bpm_scale = self.bpm_scale
         th.phase_nudge = self.phase_nudge

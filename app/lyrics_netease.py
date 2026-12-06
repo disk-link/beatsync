@@ -6,6 +6,7 @@
 返回的是普通 JSON；没收录/无版权的歌 lrc 字段为空，这里会直接返回 []，
 调用方继续退回内置歌词或本地 .lrc。
 """
+import datetime
 import json
 import re
 import urllib.parse
@@ -22,6 +23,7 @@ HEADERS = {
 }
 API_SEARCH = "https://music.163.com/api/search/get/web"
 API_LYRIC = "https://music.163.com/api/song/lyric"
+API_DETAIL = "https://music.163.com/api/song/detail"
 TIMEOUT = 12.0
 
 _BRACKET = re.compile(r"\s*[\(\[（【].*?[\)\]）】]")
@@ -184,3 +186,76 @@ def fetch_for_track(title: str, artist: str, duration: float | None = None,
         if best:
             return _strip_header(best[1], title, artist), best[2]
     return [], None
+
+
+def song_detail(song_id) -> dict | None:
+    """歌曲详情：名称/歌手/专辑/年份/封面。"""
+    d = _get(API_DETAIL, {"ids": "[%s]" % song_id})
+    songs = d.get("songs") or []
+    if not songs:
+        return None
+    s = songs[0]
+    names = [a.get("name", "") for a in (s.get("artists") or []) if a.get("name")]
+    album = s.get("album") or {}
+    ms = album.get("publishTime") or 0
+    year = ""
+    if ms:
+        try:
+            year = str(datetime.datetime.fromtimestamp(ms / 1000.0).year)
+        except (OSError, ValueError, OverflowError):
+            year = ""
+    return {
+        "id": s.get("id"),
+        "name": s.get("name", "") or "",
+        "artists": " / ".join(names),
+        "album": album.get("name", "") or "",
+        "year": year,
+        "cover": album.get("picUrl", "") or "",
+    }
+
+
+def fetch_track_info(title: str, artist: str = "", limit: int = 8) -> dict | None:
+    """按文件名里的歌名/歌手搜索，挑最像的一首，返回详情（含封面 URL）。"""
+    query = " ".join(x for x in (clean_title(title), artist) if x).strip()
+    if not query:
+        return None
+    try:
+        cands = search(query, limit)
+    except Exception:  # noqa: BLE001
+        return None
+    best, best_score = None, -1.0
+    for c in cands:
+        sc = 0.65 * title_score(title, c.get("name", ""))
+        if artist:
+            sc += 0.35 * artist_score(artist, c.get("artists", ""))
+        if sc > best_score:
+            best, best_score = c, sc
+    if not best:
+        return None
+    info = song_detail(best["id"])
+    if not info:
+        info = dict(best, year="", cover="")
+    info.setdefault("year", "")
+    info.setdefault("cover", "")
+    return info
+
+
+def download_cover(url: str, dest_dir: str, song_id=None) -> str | None:
+    """下载封面到 dest_dir，返回本地路径。"""
+    if not url:
+        return None
+    import os
+    os.makedirs(dest_dir, exist_ok=True)
+    ext = ".jpg"
+    low = url.lower()
+    if "webp" in low:
+        ext = ".webp"
+    elif "png" in low:
+        ext = ".png"
+    dest = os.path.join(dest_dir, "cover-%s%s" % (song_id or "song", ext))
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        data = resp.read()
+    with open(dest, "wb") as f:
+        f.write(data)
+    return dest

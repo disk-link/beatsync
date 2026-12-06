@@ -142,7 +142,10 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
           params: dict | None = None, lyrics: list | None = None,
           bpm: float | None = None, phase: float | None = None,
           style: str | None = None, palette: str | None = None,
-          sections: list | None = None) -> dict:
+          sections: list | None = None,
+          title: str | None = None, artist: str | None = None,
+          album: str | None = None, year: str | None = None,
+          palette_colors: list | None = None) -> dict:
     import analysis as _an
     frames = int(a.duration * FPS)
     spec, bands = _an.frame_spec(a, int(FPS), frames + 1)
@@ -150,10 +153,15 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
     builtin = (not lyrics) and "MONEY IN MY POCKET" in os.path.basename(audio_path).upper()
     lyric_rows = ([{"t": t, "en": en, "zh": zh} for t, en, zh in LRC]
                   if builtin else (lyrics or []))
-    title, artist = split_title(audio_path)
+    def_title, def_artist = split_title(audio_path)
+    title = (title or def_title).strip()
+    artist = (artist or def_artist).strip()
     proj = {
         "title": title,
         "artist": artist,
+        "album": (album or "").strip(),
+        "year": (year or "").strip(),
+        "palette_colors": list(palette_colors) if palette_colors else [],
         "width": 1920,
         "height": 1080,
         "fps": FPS,

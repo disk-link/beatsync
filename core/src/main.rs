@@ -101,7 +101,38 @@ fn lay_of(style: &str) -> Lay {
     }
 }
 
-fn palette_schemes(pal: &str) -> [(Rgb, Rgb, Rgb); 5] {
+fn hex_rgb(s: &str) -> Option<Rgb> {
+    let t = s.trim().trim_start_matches('#');
+    if t.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&t[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&t[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&t[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// 自定义配色：[纸色, 墨色, 强调色, 次强调色] -> 5 组轮换
+fn custom_palette(cols: &[String]) -> [(Rgb, Rgb, Rgb); 5] {
+    let defaults = ["#F1E9DA", "#111111", "#E03C31", "#F2B705"];
+    let mut c = [PAPER, INK, RED, YEL];
+    for i in 0..4 {
+        let raw = cols.get(i).map(String::as_str).unwrap_or(defaults[i]);
+        if let Some(rgb) = hex_rgb(raw) {
+            c[i] = rgb;
+        }
+    }
+    let [paper, ink, accent, accent2] = c;
+    [
+        (paper, ink, accent),
+        (ink, paper, accent),
+        (accent, paper, ink),
+        (accent2, ink, paper),
+        (paper, ink, accent2),
+    ]
+}
+
+fn palette_schemes(pal: &str, custom: &[String]) -> [(Rgb, Rgb, Rgb); 5] {
     match pal {
         "neon" => [
             (NEON_DARK, NEON_PAPER, NEON_CYAN),
@@ -159,6 +190,7 @@ fn palette_schemes(pal: &str) -> [(Rgb, Rgb, Rgb); 5] {
             (TAPE_GREEN, TAPE_CREAM, TAPE_ORANGE),
             (TAPE_PAPER, TAPE_GREEN, TAPE_BROWN),
         ],
+        "custom" => custom_palette(custom),
         _ => SCHEMES,
     }
 }
@@ -171,6 +203,7 @@ fn palette_of(style: &str, pal: Option<&str>) -> &'static str {
         "acid" => "acid",
         "mono" => "mono",
         "tape" => "tape",
+        "custom" => "custom",
         "vhs" => "vhs",
         "hud" => "hud",
         "zine" => "zine",
@@ -346,6 +379,9 @@ struct Section {
     style: Option<String>,
     #[serde(default)]
     palette: Option<String>,
+    /// 该段自己的图层开关；None/缺省 = 跟随全局
+    #[serde(default)]
+    layers: Option<Layers>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -383,6 +419,15 @@ struct Project {
     title: Option<String>,
     #[serde(default)]
     artist: Option<String>,
+    /// 专辑名（网易云同步后可填到四角）
+    #[serde(default)]
+    album: Option<String>,
+    /// 年份（网易云同步后可填到四角）
+    #[serde(default)]
+    year: Option<String>,
+    /// 自定义配色：纸/墨/强调/次强调（#RRGGBB），palette=custom 时生效
+    #[serde(default)]
+    palette_colors: Option<Vec<String>>,
     /// 版式风格（bauhaus / vhs / hud / zine / minimal），缺省=包豪斯
     #[serde(default)]
     style: Option<String>,
@@ -1360,11 +1405,22 @@ fn draw_labels(pm: &mut Pixmap, fonts: &Fonts, w: f32, h: f32, ink: Rgb, p: &Pro
             .clone()
             .unwrap_or_default()
             .to_uppercase();
+        let album = p.album.clone().unwrap_or_default();
+        let year = p.year.clone().unwrap_or_default();
+        let corner_br = if !album.is_empty() && !year.is_empty() {
+            format!("{} · {}", album, year)
+        } else if !album.is_empty() {
+            album
+        } else if !year.is_empty() {
+            format!("{} · {:02}:{:02}", year, mm, ss)
+        } else {
+            format!("{:02}:{:02}", mm, ss)
+        };
         let texts: [(String, usize); 4] = [
             (title, 0),
             (artist, 1),
             (format!("{:.0} BPM · 4/4 · {:.0}FPS", p.bpm, p.fps), 2),
-            (format!("{:02}:{:02}", mm, ss), 3),
+            (corner_br, 3),
         ];
         for (s, i) in &texts {
             let s = s.as_str();
@@ -1636,19 +1692,24 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let style = style_owned.as_str();
     let pal = palette_of(style, palette_owned.as_deref());
     let bi = bg_variant(pal, bar.rem_euclid(6) as usize);
-    let (bg, ink, accent) = palette_schemes(pal)[bar.rem_euclid(5) as usize];
+        let custom_cols = p.palette_colors.clone().unwrap_or_default();
+    let (bg, ink, accent) = palette_schemes(pal, &custom_cols)[bar.rem_euclid(5) as usize];
     let lay = lay_of(style);
+    let ly = match cur_sec.and_then(|s| s.layers.as_ref()) {
+        Some(l) => l.clone(),
+        None => p.layers.clone(),
+    };
     let pulse = onset_pulse(p, gf);
     let beat_frames = (per * p.fps) as f32;
     let beat_local2 = ((beat - beat.floor()) * per * p.fps) as f32;
 
     rect(&mut pm, 0.0, 0.0, w, h, bg, 1.0);
-    if p.layers.spectrum {
+    if ly.spectrum {
         spectrum(&mut pm, p, gf, w, h, accent);
     }
 
     // 开头 3 秒：网格 + 三个小图形（参考版如此），但不再提前 return，歌词照常从 1.128s 进入
-    let intro = p.layers.intro && t_raw < 3.0;
+    let intro = ly.intro && t_raw < 3.0;
     // 开场标题期间（0~0.9s）不画歌词，避免标题和第一句叠在一起
     let intro_title = intro && t_raw < 0.9;
     if intro {
@@ -1659,7 +1720,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
                 let fill = if i == 0 { accent } else { ink };
                 shape(&mut pm, s.3, s.0 * w, s.1 * h, s.2, 0.0, fill, 1.0, fill, 0.0);
             }
-            if p.layers.toss {
+            if ly.toss {
                 draw_toss(&mut pm, p, frame, ink, PAPER);
             }
         } else {
@@ -1692,7 +1753,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 背景变体 bar%6（intro 段已画网格，跳过变体以免盖住开场图形）
-    if !intro && p.layers.bg {
+    if !intro && ly.bg {
         match if lay == Lay::Bauhaus { bi } else { 6 } {
         6 => draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw),
         0 => grid(&mut pm, w, h, ink, 0.16),
@@ -1727,10 +1788,10 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 底纹：斜纹 + 可选网点
-    if p.layers.hatch {
+    if ly.hatch {
         hatch(&mut pm, w, h, ink, pv(p, "hatch_alpha", 0.045), pv(p, "hatch_gap", 26.0));
     }
-    if p.layers.halftone_wash {
+    if ly.halftone_wash {
         halftone_wash(&mut pm, w, h, ink, pv(p, "wash_gap", 34.0), pv(p, "wash_alpha", 0.16));
     }
 
@@ -1749,7 +1810,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let set = persistent_set(bar);
     let (_bgc, _inkc, acc2) = (bg, ink, accent);
     for (i, e) in set.iter().enumerate() {
-        if !p.layers.shapes {
+        if !ly.shapes {
             break;
         }
         let (fx, fy, sz0, kind, _rot) = *e;
@@ -1769,7 +1830,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 小节线放射线
-    if p.layers.rays && bar_local < 5.0 {
+    if ly.rays && bar_local < 5.0 {
         let ray_n = pv(p, "ray_count", 56.0).clamp(8.0, 180.0) as i32;
         let a_bar = 0.38 * pv(p, "ray_alpha", 1.0) * (1.0 - bar_local / 5.0);
         for i in 0..ray_n {
@@ -1781,13 +1842,13 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 颗粒
-    if p.layers.grain {
+    if ly.grain {
         grain(&mut pm, w, h, pv(p, "grain_strength", 1.0));
     }
 
     // 四角十字
     for (x, y) in [(70.0, 70.0), (w - 70.0, 70.0), (70.0, h - 70.0), (w - 70.0, h - 70.0)] {
-        if !p.layers.crosses {
+        if !ly.crosses {
             break;
         }
         line(&mut pm, x - 16.0, y, x + 16.0, y, 1.5, ink, 0.4);
@@ -1795,47 +1856,47 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 抛掷（最后画，不被覆盖）
-    if p.layers.toss {
+    if ly.toss {
         draw_toss(&mut pm, p, frame, ink, PAPER);
     }
 
     // 歌词（开场标题期间先让位）
-    if p.layers.lyrics && !intro_title {
+    if ly.lyrics && !intro_title {
         if lay == Lay::Bauhaus {
-            draw_lyric_body(&mut pm, p, fonts, t_raw, gf, w, h, ink, bg, accent, p.layers.zh);
+            draw_lyric_body(&mut pm, p, fonts, t_raw, gf, w, h, ink, bg, accent, ly.zh);
         } else {
-            draw_lyric_alt(&mut pm, p, fonts, lay, t_raw, gf, w, h, ink, bg, accent, p.layers.zh);
+            draw_lyric_alt(&mut pm, p, fonts, lay, t_raw, gf, w, h, ink, bg, accent, ly.zh);
         }
     }
 
     // 画面特效（在内容之上、四角字之下）
-    if p.layers.sweep {
+    if ly.sweep {
         light_sweep(&mut pm, w, h, PAPER, bar_local, pv(p, "sweep_width", 0.22), pv(p, "sweep_alpha", 0.055));
     }
-    if p.layers.impact {
+    if ly.impact {
         impact_ring(&mut pm, w, h, PAPER, pulse, pv(p, "impact_radius", 620.0), pv(p, "impact_strength", 0.18));
     }
-    if p.layers.beatflash {
+    if ly.beatflash {
         beat_flash(&mut pm, w, h, PAPER, pulse, pv(p, "beatflash_strength", 0.05));
     }
-    if p.layers.scanlines {
+    if ly.scanlines {
         scanlines(&mut pm, w, h, INK, pv(p, "scan_gap", 3.0), pv(p, "scan_alpha", 0.055));
     }
-    if p.layers.vignette {
+    if ly.vignette {
         vignette(&mut pm, w, h, INK, pv(p, "vignette_strength", 0.020), pv(p, "vignette_depth", 260.0));
     }
 
     // 附加特效：波形 / 粒子 / 尘埃 / 故障 / 抖动 / 缩放 / 色差
-    if p.layers.waveform {
+    if ly.waveform {
         drawn_waveform(&mut pm, p, frame, ink, accent);
     }
-    if p.layers.particles {
+    if ly.particles {
         drawn_particles(&mut pm, p, frame, ink, accent);
     }
-    if p.layers.dust {
+    if ly.dust {
         drawn_dust(&mut pm, t_raw as f32, w, h, ink, pv(p, "dust_count", 36.0));
     }
-    if p.layers.glitch {
+    if ly.glitch {
         let env = onset_env(p, frame as f64);
         let adaptive = pv(p, "glitch_adaptive", 1.0) >= 0.5;
         let rate = if adaptive {
@@ -1850,7 +1911,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         };
         glitch_slices(&mut pm, frame, pulse, pv(p, "glitch_bands", 5.0) as i32, amt * rs(), rate);
     }
-    if p.layers.shake {
+    if ly.shake {
         let adaptive = pv(p, "shake_adaptive", 1.0) >= 0.5;
         let env = onset_env(p, frame as f64);
         let trig = if adaptive { env > 0.02 } else { pulse > 0.05 };
@@ -1866,7 +1927,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
             );
         }
     }
-    if p.layers.zoom_punch {
+    if ly.zoom_punch {
         let adaptive = pv(p, "zoom_adaptive", 1.0) >= 0.5;
         let env = onset_env(p, frame as f64);
         let amt = if adaptive {
@@ -1876,7 +1937,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         };
         zoom_frame(&mut pm, 1.0 + amt);
     }
-    if p.layers.rgb_split {
+    if ly.rgb_split {
         let adaptive = pv(p, "rgb_adaptive", 1.0) >= 0.5;
         let env = onset_env(p, frame as f64);
         let (px, st) = if adaptive {
@@ -1891,34 +1952,34 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 四角小字 + 四角 L
-    if p.layers.labels {
+    if ly.labels {
         if lay == Lay::Bauhaus {
             draw_labels(&mut pm, fonts, w, h, ink, p);
         } else {
             draw_labels_alt(&mut pm, fonts, w, h, ink, p, lay);
         }
     }
-    if p.layers.corners {
+    if ly.corners {
         if lay == Lay::Bauhaus {
             draw_corners(&mut pm, w, h, ink, pulse, p);
         } else {
             draw_corners_alt(&mut pm, w, h, ink, lay);
         }
     }
-    if lay != Lay::Bauhaus && p.layers.corners && !intro {
+    if lay != Lay::Bauhaus && ly.corners && !intro {
         draw_decor_alt(&mut pm, fonts, p, lay, w, h, accent, bar, t_raw, beat);
     }
 
     // 结尾压黑
     let end = end_t(p);
-    if p.layers.endfade && t_raw > end {
+    if ly.endfade && t_raw > end {
         let span = (p.frames as f64 / p.fps.max(1e-6) - end).max(0.001);
         let a = ((t_raw - end) / span).clamp(0.0, 1.0) as f32;
         rect(&mut pm, 0.0, 0.0, w, h, (0, 0, 0), a);
     }
 
     // 上下遮幅
-    if p.layers.letterbox {
+    if ly.letterbox {
         letterbox(&mut pm, w, h, pv(p, "letterbox_h", 0.055));
     }
 
