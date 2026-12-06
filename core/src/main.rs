@@ -57,6 +57,50 @@ const TAPE_ORANGE: Rgb = (0xD2, 0x5A, 0x26);
 const TAPE_GREEN: Rgb = (0x2C, 0x47, 0x38);
 const TAPE_CREAM: Rgb = (0xF8, 0xF0, 0xDC);
 
+// 结构性风格（2026-12-06）：不只换配色，版式/排版/装饰都不一样
+const VHS_BLACK: Rgb = (0x0B, 0x0B, 0x0D);
+const VHS_PAPER: Rgb = (0xE7, 0xE2, 0xD6);
+const VHS_RED: Rgb = (0xFF, 0x3B, 0x30);
+const VHS_CYAN: Rgb = (0x2A, 0xD5, 0xD0);
+const VHS_YEL: Rgb = (0xF5, 0xD3, 0x00);
+const VHS_DARK_ALT: Rgb = (0x14, 0x12, 0x10);
+
+const HUD_NAVY: Rgb = (0x07, 0x0E, 0x18);
+const HUD_DEEP: Rgb = (0x03, 0x08, 0x10);
+const HUD_CYAN: Rgb = (0x36, 0xF0, 0xFF);
+const HUD_WHITE: Rgb = (0xE8, 0xF6, 0xFF);
+const HUD_AMBER: Rgb = (0xFF, 0xB0, 0x30);
+
+const ZINE_PAPER: Rgb = (0xF3, 0xEC, 0xDC);
+const ZINE_INK: Rgb = (0x14, 0x12, 0x10);
+const ZINE_RED: Rgb = (0xD8, 0x2C, 0x20);
+const ZINE_BLUE: Rgb = (0x27, 0x4B, 0x8A);
+const ZINE_YEL: Rgb = (0xE8, 0xB9, 0x3A);
+
+const MIN_PAPER: Rgb = (0xF7, 0xF5, 0xEF);
+const MIN_INK: Rgb = (0x14, 0x14, 0x14);
+const MIN_GREY: Rgb = (0x9A, 0x96, 0x8C);
+const MIN_SOFT: Rgb = (0x2B, 0x2B, 0x2B);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lay {
+    Bauhaus,
+    Vhs,
+    Hud,
+    Zine,
+    Minimal,
+}
+
+fn lay_of(style: &str) -> Lay {
+    match style {
+        "vhs" => Lay::Vhs,
+        "hud" => Lay::Hud,
+        "zine" => Lay::Zine,
+        "minimal" => Lay::Minimal,
+        _ => Lay::Bauhaus,
+    }
+}
+
 fn style_schemes(style: &str) -> [(Rgb, Rgb, Rgb); 5] {
     match style {
         "neon" => [
@@ -79,6 +123,34 @@ fn style_schemes(style: &str) -> [(Rgb, Rgb, Rgb); 5] {
             (MONO_LIGHT, MONO_BLACK, MONO_GREY),
             (MONO_PAPER, MONO_BLACK, MONO_BLACK),
             (MONO_BLACK, MONO_PAPER, MONO_PAPER),
+        ],
+        "vhs" => [
+            (VHS_BLACK, VHS_PAPER, VHS_RED),
+            (VHS_BLACK, VHS_CYAN, VHS_PAPER),
+            (VHS_PAPER, VHS_BLACK, VHS_RED),
+            (VHS_BLACK, VHS_RED, VHS_CYAN),
+            (VHS_DARK_ALT, VHS_PAPER, VHS_YEL),
+        ],
+        "hud" => [
+            (HUD_NAVY, HUD_CYAN, HUD_WHITE),
+            (HUD_DEEP, HUD_WHITE, HUD_CYAN),
+            (HUD_NAVY, HUD_AMBER, HUD_CYAN),
+            (HUD_DEEP, HUD_CYAN, HUD_AMBER),
+            (HUD_NAVY, HUD_WHITE, HUD_AMBER),
+        ],
+        "zine" => [
+            (ZINE_PAPER, ZINE_INK, ZINE_RED),
+            (ZINE_RED, ZINE_PAPER, ZINE_INK),
+            (ZINE_INK, ZINE_PAPER, ZINE_YEL),
+            (ZINE_YEL, ZINE_INK, ZINE_RED),
+            (ZINE_PAPER, ZINE_INK, ZINE_BLUE),
+        ],
+        "minimal" => [
+            (MIN_PAPER, MIN_INK, MIN_GREY),
+            (MIN_INK, MIN_PAPER, MIN_GREY),
+            (MIN_PAPER, MIN_INK, MIN_SOFT),
+            (MIN_PAPER, MIN_INK, MIN_INK),
+            (MIN_INK, MIN_PAPER, MIN_PAPER),
         ],
         "tape" => [
             (TAPE_PAPER, TAPE_BROWN, TAPE_ORANGE),
@@ -1210,6 +1282,8 @@ fn draw_labels(pm: &mut Pixmap, fonts: &Fonts, w: f32, h: f32, ink: Rgb, p: &Pro
     }
 }
 
+include!("alt_styles.rs");
+
 // ---------- 主渲染 ----------
 
 fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
@@ -1232,6 +1306,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let style = p.style.as_deref().unwrap_or("bauhaus");
     let bi = style_bg(style, bar.rem_euclid(6) as usize);
     let (bg, ink, accent) = style_schemes(style)[bar.rem_euclid(5) as usize];
+    let lay = lay_of(style);
     let pulse = onset_pulse(p, gf);
     let beat_frames = (per * p.fps) as f32;
     let beat_local2 = ((beat - beat.floor()) * per * p.fps) as f32;
@@ -1246,40 +1321,49 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     // 开场标题期间（0~0.9s）不画歌词，避免标题和第一句叠在一起
     let intro_title = intro && t_raw < 0.9;
     if intro {
-        grid(&mut pm, w, h, ink, 0.16);
-        let intro_shapes: [(f32, f32, f32, usize); 3] = [(0.11, 0.20, 110.0, 1), (0.88, 0.74, 120.0, 0), (0.20, 0.86, 96.0, 2)];
-        for (i, s) in intro_shapes.iter().enumerate() {
-            let fill = if i == 0 { accent } else { ink };
-            shape(&mut pm, s.3, s.0 * w, s.1 * h, s.2, 0.0, fill, 1.0, fill, 0.0);
-        }
-        if p.layers.toss {
-            draw_toss(&mut pm, p, frame, ink, PAPER);
+        if lay == Lay::Bauhaus {
+            grid(&mut pm, w, h, ink, 0.16);
+            let intro_shapes: [(f32, f32, f32, usize); 3] = [(0.11, 0.20, 110.0, 1), (0.88, 0.74, 120.0, 0), (0.20, 0.86, 96.0, 2)];
+            for (i, s) in intro_shapes.iter().enumerate() {
+                let fill = if i == 0 { accent } else { ink };
+                shape(&mut pm, s.3, s.0 * w, s.1 * h, s.2, 0.0, fill, 1.0, fill, 0.0);
+            }
+            if p.layers.toss {
+                draw_toss(&mut pm, p, frame, ink, PAPER);
+            }
+        } else {
+            draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw);
         }
         if intro_title {
-            let title = p.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("BEATSYNC");
-            let artist = p.artist.as_deref().map(str::trim).unwrap_or("");
-            if let Some(anton) = &fonts.anton {
-                let mut size = 132.0f32;
-                // 长标题自动缩到画面 86% 宽以内
-                while size > 44.0 && anton.width(size, title) > w * 0.86 {
-                    size *= 0.92;
+            if lay == Lay::Bauhaus {
+                let title = p.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("BEATSYNC");
+                let artist = p.artist.as_deref().map(str::trim).unwrap_or("");
+                if let Some(anton) = &fonts.anton {
+                    let mut size = 132.0f32;
+                    // 长标题自动缩到画面 86% 宽以内
+                    while size > 44.0 && anton.width(size, title) > w * 0.86 {
+                        size *= 0.92;
+                    }
+                    let tw = anton.width(size, title);
+                    anton.draw_tracked_mode(&mut pm, (w - tw) / 2.0, h / 2.0 + size * 0.2, size, 0.01, title, ink, 1.0, false);
                 }
-                let tw = anton.width(size, title);
-                anton.draw_tracked_mode(&mut pm, (w - tw) / 2.0, h / 2.0 + size * 0.2, size, 0.01, title, ink, 1.0, false);
-            }
-            if !artist.is_empty() {
-                if let Some(bold) = &fonts.bold {
-                    let size = 34.0;
-                    let tw = bold.width(size * 1.42, artist);
-                    bold.draw_tracked_mode(&mut pm, (w - tw) / 2.0, h / 2.0 + 96.0, size, 0.42, artist, accent, 1.0, false);
+                if !artist.is_empty() {
+                    if let Some(bold) = &fonts.bold {
+                        let size = 34.0;
+                        let tw = bold.width(size * 1.42, artist);
+                        bold.draw_tracked_mode(&mut pm, (w - tw) / 2.0, h / 2.0 + 96.0, size, 0.42, artist, accent, 1.0, false);
+                    }
                 }
+            } else {
+                draw_title_alt(&mut pm, fonts, p, lay, w, h, ink, bg, accent);
             }
         }
     }
 
     // 背景变体 bar%6（intro 段已画网格，跳过变体以免盖住开场图形）
     if !intro && p.layers.bg {
-        match bi {
+        match if lay == Lay::Bauhaus { bi } else { 6 } {
+        6 => draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw),
         0 => grid(&mut pm, w, h, ink, 0.16),
         1 => {
             let r = 600.0 + 40.0 * (bar as f64 * 0.9).sin() as f32;
@@ -1386,7 +1470,11 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
 
     // 歌词（开场标题期间先让位）
     if p.layers.lyrics && !intro_title {
-        draw_lyric_body(&mut pm, p, fonts, t_raw, gf, w, h, ink, bg, accent, p.layers.zh);
+        if lay == Lay::Bauhaus {
+            draw_lyric_body(&mut pm, p, fonts, t_raw, gf, w, h, ink, bg, accent, p.layers.zh);
+        } else {
+            draw_lyric_alt(&mut pm, p, fonts, lay, t_raw, gf, w, h, ink, bg, accent, p.layers.zh);
+        }
     }
 
     // 画面特效（在内容之上、四角字之下）
@@ -1408,10 +1496,21 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
 
     // 四角小字 + 四角 L
     if p.layers.labels {
-        draw_labels(&mut pm, fonts, w, h, ink, p);
+        if lay == Lay::Bauhaus {
+            draw_labels(&mut pm, fonts, w, h, ink, p);
+        } else {
+            draw_labels_alt(&mut pm, fonts, w, h, ink, p, lay);
+        }
     }
     if p.layers.corners {
-        draw_corners(&mut pm, w, h, ink, pulse, p);
+        if lay == Lay::Bauhaus {
+            draw_corners(&mut pm, w, h, ink, pulse, p);
+        } else {
+            draw_corners_alt(&mut pm, w, h, ink, lay);
+        }
+    }
+    if lay != Lay::Bauhaus && p.layers.corners && !intro {
+        draw_decor_alt(&mut pm, fonts, p, lay, w, h, accent, bar, t_raw, beat);
     }
 
     // 结尾压黑

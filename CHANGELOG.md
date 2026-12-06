@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.6.0 — 2026-12-06
+- 新增 4 套**结构性风格**（换版式，不是换配色）：
+  - `录像带`（vhs）：黑底 + 双侧色带 + 扫描线 + 移动 tracking 带；标题左对齐等宽大写 + `PLAY` 标；歌词落在底部 22% 黑带里；右下时间码 `mm:ss:ff`、右上 `REC` 呼吸点。
+  - `HUD`（hud）：深海军底 + 同心圈/刻度 + 细网格；标题居中大写 + 两侧竖括号 + `SYSTEM ONLINE`；歌词居中 + 下划线；左上 `BPM / BAR / 毫秒` 读数、右侧刻度列、74px 细括号四角。
+  - `拼贴`（zine）：网点纸底 + 红/黄大色块 + 撕纸带；Anton 超大字压在色块上；歌词是纸片底板 + 胶带条 + 左对齐；右下 `ZINE / 001`。
+  - `极简`（minimal）：大量留白 + 极淡网格 + 单细线；标题左下单行；歌词左下对齐、字上方一条细线；右下页码。
+- 实现方式：Rust 核心新增 `Lay` 枚举与 `alt_styles.rs`（`pick_lyric`/`draw_bg_alt`/`draw_title_alt`/`draw_lyric_alt`/`draw_decor_alt`/`draw_labels_alt`/`draw_corners_alt`），`render_frame` 按风格分支；原有 bauhaus/neon/acid/mono/tape 行为不变。
+- GUI「风格」下拉追加：录像带 / HUD / 拼贴 / 极简；`.bsproj` 与导出参数照常写入。
+- 修 zine 第 5 套配色（intro 时 bar=-1 取到 index 4）标题蓝字压红底的问题，改为墨色字 + 蓝色色块。
 ## v1.5.3 — 2026-12-06
 - 四角小字（歌名/歌手）现在支持日文/中文：蒙纳等宽字体缺字时**逐字符回退**到打包的 HarmonyOS Sans SC Bold，再回退 Anton；「君の名前 / ヨルシカ」实测正常显示（原来全是豆腐块）。
 - 歌词 CJK 判定补上假名/韩文/全角标点（原来只认 U+2E80 以上的汉字，纯假名会被当英文交给 Anton，显示豆腐块）。

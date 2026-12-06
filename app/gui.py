@@ -31,7 +31,7 @@ import project_builder as pb
 import project_io as pio
 from export_dialog import ExportDialog
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.6.0"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -713,6 +713,10 @@ STYLE_ITEMS = [
     ("acid", "酸性"),
     ("mono", "黑白"),
     ("tape", "磁带"),
+    ("vhs", "录像带"),
+    ("hud", "HUD"),
+    ("zine", "拼贴"),
+    ("minimal", "极简"),
 ]
 # 可调数值参数：(分组, [(key, 名称, 最小, 最大, 步长, 小数位)])
 PARAM_ITEMS = [
