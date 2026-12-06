@@ -1,6 +1,6 @@
 //! beatsync-core：把 project.json 渲染成 mp4。
 //!
-//! 2026-12-05 重写：画面规格对齐参考成片（animations/bauhaus-stack-mv/bauhaus-stack-mv-1080p.mp4）——
+//! 2026-12-05 重写：画面规格对齐参考成片——
 //! 5 套色板按小节轮换、6 种背景变体、Anton 歌词 + HarmonyOS 中文条 + IBM Plex Mono 四角字、
 //! 96 根环形频谱、四角 L 标（带脉冲）、常驻构成、每拍抛掷。
 //!

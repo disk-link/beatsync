@@ -32,12 +32,12 @@
 
 ```bash
 # Rust
-cd apps/beatsync-rust
-PATH="$PWD/.tool/bin:$HOME/.cargo/bin:$PATH" cargo run --release -- "D:\文件\Music\音乐\808Monster - MONEY IN MY POCKET.flac"
+cd core
+PATH="$PWD/.tool/bin:$HOME/.cargo/bin:$PATH" cargo run --release -- "D:\Music\sample.flac"
 
 # Python
-cd apps/beatsync-py
-python main.py "D:\文件\Music\音乐\808Monster - MONEY IN MY POCKET.flac"
+cd app
+python app.py "D:\Music\sample.flac"
 ```
 
 两个原型的已知短板（都还没做）：音频播放、导出 mp4、歌词编辑器、真 timeline；
