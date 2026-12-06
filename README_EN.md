@@ -94,10 +94,9 @@ See [docs/PERF.md](docs/PERF.md) for details.
 
 The repo contains no personal paths, music files or credentials. The GUI stores its last session in `%APPDATA%\beatsync\ui-state.json` locally and never uploads anything; network access is only used when you ask for NetEase lyrics or song info.
 
-## Contributing / versions
+## Changelog
 
-- Changelog: [CHANGELOG.md](CHANGELOG.md) (work in progress lives under `Unreleased`).
-- Versioning and release rules: [VERSIONING.md](VERSIONING.md).
+See [CHANGELOG.md](CHANGELOG.md) (work in progress lives under Unreleased).
 
 ## License
 
