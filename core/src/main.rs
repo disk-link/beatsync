@@ -51,6 +51,22 @@ const MONO_BLACK: Rgb = (0x0E, 0x0E, 0x0E);
 const MONO_GREY: Rgb = (0x8C, 0x8C, 0x88);
 const MONO_LIGHT: Rgb = (0xD9, 0xD9, 0xD3);
 
+const SUNSET_DUSK: Rgb = (0x2B, 0x1B, 0x3D);
+const SUNSET_CREAM: Rgb = (0xFF, 0xE8, 0xD6);
+const SUNSET_CORAL: Rgb = (0xFF, 0x6B, 0x4A);
+const SUNSET_GOLD: Rgb = (0xFF, 0xC1, 0x45);
+const FOREST_NIGHT: Rgb = (0x0E, 0x1A, 0x14);
+const FOREST_MOSS: Rgb = (0xC7, 0xD8, 0xB4);
+const FOREST_FERN: Rgb = (0x3E, 0x7C, 0x4F);
+const FOREST_BARK: Rgb = (0x8A, 0x5A, 0x2B);
+const ICE_DEEP: Rgb = (0x06, 0x18, 0x26);
+const ICE_WHITE: Rgb = (0xEA, 0xF6, 0xFF);
+const ICE_CYAN: Rgb = (0x6F, 0xD3, 0xFF);
+const ICE_BLUE: Rgb = (0x1C, 0x6F, 0xD8);
+const CANDY_NAVY: Rgb = (0x1A, 0x10, 0x33);
+const CANDY_PINK: Rgb = (0xFF, 0x7A, 0xB6);
+const CANDY_MINT: Rgb = (0x7F, 0xF0, 0xD0);
+const CANDY_YELLOW: Rgb = (0xFF, 0xE0, 0x66);
 const TAPE_PAPER: Rgb = (0xEF, 0xDF, 0xBA);
 const TAPE_BROWN: Rgb = (0x5E, 0x3F, 0x28);
 const TAPE_ORANGE: Rgb = (0xD2, 0x5A, 0x26);
@@ -190,6 +206,34 @@ fn palette_schemes(pal: &str, custom: &[String]) -> [(Rgb, Rgb, Rgb); 5] {
             (TAPE_GREEN, TAPE_CREAM, TAPE_ORANGE),
             (TAPE_PAPER, TAPE_GREEN, TAPE_BROWN),
         ],
+        "sunset" => [
+            (SUNSET_DUSK, SUNSET_CREAM, SUNSET_CORAL),
+            (SUNSET_CREAM, SUNSET_DUSK, SUNSET_GOLD),
+            (SUNSET_CORAL, SUNSET_CREAM, SUNSET_DUSK),
+            (SUNSET_GOLD, SUNSET_DUSK, SUNSET_CREAM),
+            (SUNSET_CREAM, SUNSET_CORAL, SUNSET_DUSK),
+        ],
+        "forest" => [
+            (FOREST_NIGHT, FOREST_MOSS, FOREST_FERN),
+            (FOREST_MOSS, FOREST_NIGHT, FOREST_BARK),
+            (FOREST_FERN, FOREST_MOSS, FOREST_NIGHT),
+            (FOREST_BARK, FOREST_NIGHT, FOREST_MOSS),
+            (FOREST_MOSS, FOREST_FERN, FOREST_NIGHT),
+        ],
+        "ice" => [
+            (ICE_DEEP, ICE_WHITE, ICE_CYAN),
+            (ICE_WHITE, ICE_DEEP, ICE_BLUE),
+            (ICE_CYAN, ICE_WHITE, ICE_DEEP),
+            (ICE_BLUE, ICE_DEEP, ICE_WHITE),
+            (ICE_WHITE, ICE_CYAN, ICE_DEEP),
+        ],
+        "candy" => [
+            (CANDY_NAVY, CANDY_PINK, CANDY_MINT),
+            (CANDY_PINK, CANDY_NAVY, CANDY_YELLOW),
+            (CANDY_MINT, CANDY_NAVY, CANDY_PINK),
+            (CANDY_YELLOW, CANDY_NAVY, CANDY_MINT),
+            (CANDY_NAVY, CANDY_MINT, CANDY_PINK),
+        ],
         "custom" => custom_palette(custom),
         _ => SCHEMES,
     }
@@ -203,6 +247,10 @@ fn palette_of(style: &str, pal: Option<&str>) -> &'static str {
         "acid" => "acid",
         "mono" => "mono",
         "tape" => "tape",
+        "sunset" => "sunset",
+        "forest" => "forest",
+        "ice" => "ice",
+        "candy" => "candy",
         "custom" => "custom",
         "vhs" => "vhs",
         "hud" => "hud",
@@ -224,14 +272,22 @@ fn palette_of(style: &str, pal: Option<&str>) -> &'static str {
 
 /// 背景变体重映射：不同配色有各自顺眼的 6 种底
 fn bg_variant(pal: &str, bi: usize) -> usize {
-    let order: [usize; 6] = match pal {
-        "neon" => [3, 2, 5, 4, 0, 1],
-        "acid" => [1, 4, 0, 2, 3, 5],
-        "mono" => [0, 5, 2, 0, 3, 5],
-        "tape" => [4, 1, 5, 0, 2, 3],
-        _ => [0, 1, 2, 3, 4, 5],
+    let order: [usize; 10] = match pal {
+        "neon" => [3, 2, 5, 4, 0, 1, 7, 8, 9, 6],
+        "acid" => [1, 4, 0, 2, 3, 5, 8, 6, 9, 7],
+        "mono" => [0, 5, 2, 0, 3, 5, 7, 9, 6, 8],
+        "tape" => [4, 1, 5, 0, 2, 3, 6, 9, 7, 8],
+        "vhs" => [0, 1, 2, 3, 4, 5, 8, 7, 9, 6],
+        "hud" => [5, 0, 1, 2, 3, 4, 9, 6, 8, 7],
+        "zine" => [2, 3, 0, 4, 1, 5, 7, 9, 6, 8],
+        "minimal" => [0, 1, 2, 3, 4, 5, 6, 8, 9, 7],
+        "sunset" => [4, 2, 1, 3, 0, 5, 8, 7, 6, 9],
+        "forest" => [3, 0, 2, 1, 4, 5, 9, 6, 8, 7],
+        "ice" => [2, 4, 0, 3, 1, 5, 7, 8, 6, 9],
+        "candy" => [1, 3, 2, 4, 0, 5, 8, 9, 7, 6],
+        _ => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     };
-    order[bi.rem_euclid(6)]
+    order[bi.rem_euclid(10)]
 }
 
 // 片尾压黑的起点由工程时长决定（以前写死 119.4s，换歌后长歌从 2 分钟起就全黑）
@@ -326,6 +382,12 @@ struct Layers {
     glitch: bool,
     #[serde(default = "ff")]
     zoom_punch: bool,
+    #[serde(default = "ff")]
+    bokeh: bool,
+    #[serde(default = "ff")]
+    tracking: bool,
+    #[serde(default = "ff")]
+    rain: bool,
 }
 
 fn ff() -> bool {
@@ -368,6 +430,9 @@ impl Default for Layers {
             rgb_split: false,
             glitch: false,
             zoom_punch: false,
+            bokeh: false,
+            tracking: false,
+            rain: false,
         }
     }
 }
@@ -1691,7 +1756,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     };
     let style = style_owned.as_str();
     let pal = palette_of(style, palette_owned.as_deref());
-    let bi = bg_variant(pal, bar.rem_euclid(6) as usize);
+    let bi = bg_variant(pal, bar.rem_euclid(10) as usize);
         let custom_cols = p.palette_colors.clone().unwrap_or_default();
     let (bg, ink, accent) = palette_schemes(pal, &custom_cols)[bar.rem_euclid(5) as usize];
     let lay = lay_of(style);
@@ -1754,8 +1819,49 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
 
     // 背景变体 bar%6（intro 段已画网格，跳过变体以免盖住开场图形）
     if !intro && ly.bg {
-        match if lay == Lay::Bauhaus { bi } else { 6 } {
-        6 => draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw),
+        match if lay == Lay::Bauhaus { bi } else { 99 } {
+        99 => draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw),
+        6 => {
+            // 6：错位色块棋盘（每小节 2 块）
+            let n = 2 + (bar.rem_euclid(3) as usize);
+            for i in 0..n {
+                let hh = h * (0.16 + 0.10 * hash(bar as f64 * 3.1 + i as f64) as f32);
+                let y = h * hash(bar as f64 * 5.7 + i as f64 * 2.3) as f32;
+                let c = if i % 2 == 0 { accent } else { ink };
+                rect(&mut pm, 0.0, y, w, hh, c, 0.10);
+            }
+        }
+        7 => {
+            // 7：斜向宽色带（对角切分感）
+            if bar % 2 == 0 {
+                line(&mut pm, 0.0, h, w, 0.0, w * 0.55, accent, 0.14);
+            } else {
+                line(&mut pm, 0.0, 0.0, w, h, w * 0.55, accent, 0.14);
+            }
+        }
+        8 => {
+            // 8：同心细环
+            let cx = w * 0.5;
+            let cy = h * 0.5;
+            for i in 0..3 {
+                let r = 240.0 + i as f32 * 130.0;
+                ring(&mut pm, cx, cy, r, 2.0, accent, 0.22);
+            }
+        }
+        _ => {
+            // 9：大点阵
+            let step = 64.0;
+            let mut y = step * 0.5;
+            while y < h {
+                let mut x = step * 0.5;
+                while x < w {
+                    let r = if ((x / step) as i32 + (y / step) as i32) % 2 == 0 { 2.5 } else { 4.5 };
+                    circle(&mut pm, x, y, r, accent, 0.30);
+                    x += step;
+                }
+                y += step;
+            }
+        }
         0 => grid(&mut pm, w, h, ink, 0.16),
         1 => {
             let r = 600.0 + 40.0 * (bar as f64 * 0.9).sin() as f32;
@@ -1926,6 +2032,16 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
                 (dy * rs()).round() as i32,
             );
         }
+    }
+    if ly.bokeh {
+        drawn_bokeh(&mut pm, w, h, t_raw as f32, p, accent, PAPER);
+    }
+    if ly.tracking {
+        drawn_tracking(&mut pm, w, h, bar, accent, ink, pv(p, "tracking_alpha", 1.0));
+    }
+    if ly.rain {
+        let n = pv(p, "rain_count", 40.0) as i32;
+        drawn_rain(&mut pm, w, h, t_raw as f32, ink, accent, n, pv(p, "rain_speed", 1.0));
     }
     if ly.zoom_punch {
         let adaptive = pv(p, "zoom_adaptive", 1.0) >= 0.5;
@@ -2561,5 +2677,50 @@ fn main() {
             eprintln!("等待 ffmpeg 失败: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+
+/// 光斑：缓慢漂移的半透明圆，柔和背景
+fn drawn_bokeh(pm: &mut Pixmap, w: f32, h: f32, t: f32, p: &Project, accent: Rgb, paper: Rgb) {
+    let n = pv(p, "bokeh_count", 12.0).clamp(1.0, 48.0) as i32;
+    let a = pv(p, "bokeh_alpha", 1.0).clamp(0.0, 3.0);
+    for i in 0..n {
+        let s = i as f64 * 13.7;
+        let x = (hash(s * 1.7) as f32 + 0.04 * (t * 0.13 + i as f32).sin()) * w;
+        let y = (hash(s * 2.3) as f32 + 0.03 * (t * 0.11 + i as f32).cos()) * h;
+        let r = (16.0 + 66.0 * hash(s * 3.1) as f32) * rs();
+        let c = if i % 3 == 0 { accent } else { paper };
+        circle(pm, x, y, r, c, 0.05 * a);
+        circle(pm, x, y, r * 0.62, c, 0.06 * a);
+    }
+}
+
+/// 磁带条纹：横向半透明条，随小节漂移
+fn drawn_tracking(pm: &mut Pixmap, w: f32, h: f32, bar: i64, accent: Rgb, ink: Rgb, alpha: f32) {
+    let a = alpha.clamp(0.0, 3.0);
+    let n = 2 + bar.rem_euclid(4);
+    for i in 0..n {
+        let sy = hash(bar as f64 * 7.1 + i as f64 * 3.7) as f32;
+        let y = sy * h;
+        let bh = (3.0 + 18.0 * hash(bar as f64 * 9.3 + i as f64) as f32) * rs();
+        let c = if i % 2 == 0 { accent } else { ink };
+        rect(pm, 0.0, y, w, bh, c, 0.08 * a);
+    }
+}
+
+/// 雨丝：竖向细线循环下落，鼓点附近更亮
+fn drawn_rain(pm: &mut Pixmap, w: f32, h: f32, t: f32, ink: Rgb, accent: Rgb, count: i32, speed: f32) {
+    let n = count.clamp(4, 160);
+    let sp = speed.clamp(0.1, 4.0);
+    for i in 0..n {
+        let s = i as f64 * 9.31;
+        let x = hash(s) as f32 * w;
+        let len = (36.0 + 130.0 * hash(s * 2.1) as f32) * rs();
+        let v = (260.0 + 420.0 * hash(s * 3.3) as f32) * sp;
+        let y = ((t * v + hash(s * 4.1) as f32 * h * 2.0) % (h + len * 2.0)) - len;
+        let a = 0.05 + 0.09 * hash(s * 5.3) as f32;
+        let c = if i % 5 == 0 { accent } else { ink };
+        line(pm, x, y, x - 7.0, y + len, 1.5, c, a);
     }
 }

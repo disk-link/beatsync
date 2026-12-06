@@ -32,7 +32,7 @@ import cover_palette as covpal
 from editors import LyricsDialog, SectionsDialog, CustomPaletteDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -756,13 +756,17 @@ LAYER_ITEMS = [
     ("rgb_split", I18N.t("色差")),
     ("glitch", I18N.t("故障切片")),
     ("zoom_punch", I18N.t("拍点缩放")),
+    ("bokeh", I18N.t("光斑")),
+    ("tracking", I18N.t("磁带条纹")),
+    ("rain", I18N.t("雨丝")),
 ]
 
 LAYERS_DEFAULT = {k: True for k, _ in LAYER_ITEMS}
 LAYERS_DEFAULT["scanlines"] = False
 LAYERS_DEFAULT["halftone_wash"] = False
 LAYERS_DEFAULT["letterbox"] = False
-for _k in ("ghost", "particles", "waveform", "dust", "shake", "rgb_split", "glitch", "zoom_punch"):
+for _k in ("ghost", "particles", "waveform", "dust", "shake", "rgb_split", "glitch", "zoom_punch",
+           "bokeh", "tracking", "rain"):
     LAYERS_DEFAULT[_k] = False
 
 # 版式（结构不同）与配色（色板不同）分两栏，避免「只换色也当风格」
@@ -780,6 +784,10 @@ PALETTE_ITEMS = [
     ("acid", I18N.t("酸性")),
     ("mono", I18N.t("黑白")),
     ("tape", I18N.t("磁带")),
+    ("sunset", I18N.t("日落")),
+    ("forest", I18N.t("森林")),
+    ("ice", I18N.t("冰蓝")),
+    ("candy", I18N.t("糖果")),
     ("custom", I18N.t("自定义…")),
 ]
 # 可调数值参数：(分组, [(key, 名称, 最小, 最大, 步长, 小数位)])
@@ -868,6 +876,17 @@ PARAM_ITEMS = [
     (I18N.t("上下遮幅"), [
         ("letterbox_h", I18N.t("高度×"), 0, 0.15, 0.005, 3),
     ]),
+    (I18N.t("光斑"), [
+        ("bokeh_count", I18N.t("数量"), 1, 48, 1, 0),
+        ("bokeh_alpha", I18N.t("强度"), 0, 3, 0.1, 2),
+    ]),
+    (I18N.t("磁带条纹"), [
+        ("tracking_alpha", I18N.t("强度"), 0, 3, 0.1, 2),
+    ]),
+    (I18N.t("雨丝"), [
+        ("rain_count", I18N.t("数量"), 4, 160, 4, 0),
+        ("rain_speed", I18N.t("速度×"), 0.1, 4, 0.1, 2),
+    ]),
 ]
 
 # 每个图层各自的可调参数（左侧点哪个图层，右侧就只显示它自己的）
@@ -911,6 +930,9 @@ LAYER_PARAMS = {
     "rgb_split": _pp("rgb_px", "rgb_strength", "rgb_adaptive"),
     "glitch": _pp("glitch_bands", "glitch_amount", "glitch_rate", "glitch_adaptive"),
     "zoom_punch": _pp("zoom_amount", "zoom_adaptive"),
+    "bokeh": _pp("bokeh_count", "bokeh_alpha"),
+    "tracking": _pp("tracking_alpha"),
+    "rain": _pp("rain_count", "rain_speed"),
 }
 
 _STATE_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "beatsync")

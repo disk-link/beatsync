@@ -12,6 +12,15 @@ import sys
 LANG = "zh"
 
 EN = {
+    "日落": "Sunset",
+    "森林": "Forest",
+    "冰蓝": "Ice",
+    "糖果": "Candy",
+    "光斑": "Bokeh",
+    "磁带条纹": "Tracking bars",
+    "雨丝": "Rain",
+    "数量": "Count",
+    "速度×": "Speed ×",
     "自定义…": "Custom…",
     "自定义配色": "Custom palette",
     "纸色": "Paper",

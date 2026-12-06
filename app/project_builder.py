@@ -88,6 +88,7 @@ LAYERS_DEFAULT = {
     "lyrics": True, "zh": True, "intro": True, "endfade": True,
     "hatch": True, "vignette": True, "scanlines": False, "halftone_wash": False,
     "impact": True, "beatflash": True, "sweep": True, "letterbox": False,
+    "bokeh": False, "tracking": False, "rain": False,
 }
 
 
@@ -120,6 +121,9 @@ PARAMS_DEFAULT = {
     "wave_h": 110.0, "dust_count": 36.0,
     "glitch_bands": 5.0, "glitch_amount": 14.0, "glitch_rate": 0.32,
     "shake_strength": 10.0, "zoom_amount": 0.012,
+    "bokeh_count": 12.0, "bokeh_alpha": 1.0,
+    "tracking_alpha": 1.0,
+    "rain_count": 40.0, "rain_speed": 1.0,
     "rgb_px": 5.0, "rgb_strength": 0.85,
     "ghost_adaptive": 1.0, "particles_adaptive": 1.0,
     "glitch_adaptive": 1.0, "shake_adaptive": 1.0,
