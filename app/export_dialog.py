@@ -6,10 +6,9 @@
 import i18n as I18N
 import os
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QVBoxLayout, QWidget,
+    QPushButton, QVBoxLayout,
 )
 
 

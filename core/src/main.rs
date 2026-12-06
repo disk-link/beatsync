@@ -1615,22 +1615,24 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let beat = beat_at(p, t_raw);
     let bar = (beat / 4.0).floor() as i64;
     let bar_local = (beat - bar as f64 * 4.0) as f32;
-    let mut style_owned = p.style.clone().unwrap_or_else(|| "bauhaus".to_string());
-    let mut palette_owned = p.palette.clone();
+    let global_style = p.style.clone().unwrap_or_else(|| "bauhaus".to_string());
+    let global_palette = p.palette.clone();
+    // 取「当前时间所在的最后一段」，段内空字段=跟随全局（而不是继承上一段）。
+    // 之前的写法是逐段累加覆盖，导致后面的「跟随全局」清不掉前面的配色。
+    let mut cur_sec = None;
     for sec in &p.sections {
-        if t_raw + 1e-9 >= sec.start {
-            if let Some(st) = &sec.style {
-                if !st.is_empty() {
-                    style_owned = st.clone();
-                }
-            }
-            if let Some(pl) = &sec.palette {
-                if !pl.is_empty() {
-                    palette_owned = Some(pl.clone());
-                }
-            }
+        if t_raw + 1e-9 >= sec.start && cur_sec.map_or(true, |s: &Section| sec.start >= s.start) {
+            cur_sec = Some(sec);
         }
     }
+    let style_owned = match cur_sec.and_then(|s| s.style.as_ref()) {
+        Some(st) if !st.is_empty() => st.clone(),
+        _ => global_style,
+    };
+    let palette_owned = match cur_sec.and_then(|s| s.palette.as_ref()) {
+        Some(pl) if !pl.is_empty() => Some(pl.clone()),
+        _ => global_palette,
+    };
     let style = style_owned.as_str();
     let pal = palette_of(style, palette_owned.as_deref());
     let bi = bg_variant(pal, bar.rem_euclid(6) as usize);

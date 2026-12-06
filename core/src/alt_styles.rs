@@ -251,10 +251,11 @@ fn draw_lyric_alt(
     let zh = if show_zh { ly.zh.as_str() } else { "" };
     match lay {
         Lay::Vhs => {
-            let band_y = h * 0.74;
-            let band_h = h * 0.22;
+            // 字幕带别压到底部四角小字（标签基线在 h-40）：带到 0.91h 为止
+            let band_y = h * 0.735;
+            let band_h = h * 0.175;
             rect(pm, 0.0, band_y, w, band_h, ink, 0.92);
-            let mut y = band_y + band_h * 0.52 - (n - 1.0) * lh * 0.5 + rise;
+            let mut y = band_y + band_h * 0.58 - (n - 1.0) * lh * 0.5 + rise;
             for l in &lines {
                 font.draw_tracked_mode(pm, w * 0.07, y, size, 0.04, l, bg, appear, false);
                 y += lh;
@@ -353,7 +354,8 @@ fn draw_decor_alt(
                 let ff = ((tt.fract() * fps) as i64) % (fps as i64).max(1);
                 let tc = format!("{:02}:{:02}:{:02}", mm, ss, ff);
                 let tw = m.width(24.0, &tc);
-                m.draw_tracked(pm, w - w * 0.07 - tw, h - 46.0, 24.0, 0.10, &tc, accent, 0.95);
+                // 抬到 h-92：避开底部四角小字（基线 h-40）
+                m.draw_tracked(pm, w - w * 0.07 - tw, h - 92.0, 24.0, 0.10, &tc, accent, 0.95);
                 let blink = if (beat.floor() as i64) % 2 == 0 { 1.0 } else { 0.35 };
                 circle(pm, w - w * 0.07 - 74.0, 50.0, 7.0, accent, blink);
                 m.draw_tracked(pm, w - w * 0.07 - 58.0, 58.0, 20.0, 0.28, "REC", accent, blink);
@@ -374,7 +376,7 @@ fn draw_decor_alt(
         }
         Lay::Zine => {
             if let Some(m) = &fonts.mono {
-                m.draw_tracked(pm, w * 0.72, h * 0.955, 18.0, 0.3, "ZINE / 001", accent, 0.6);
+                m.draw_tracked(pm, w * 0.72, h * 0.90, 18.0, 0.3, "ZINE / 001", accent, 0.6);
             }
         }
         Lay::Minimal => {

@@ -15,31 +15,22 @@ import i18n as I18N
 I18N.init()
 
 import tempfile
-import time
 
 from PySide6.QtCore import QProcess, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QPainter, QPen, QBrush, QPainterPath,
-                           QPixmap, QPolygonF, QShortcut, QKeySequence)
+from PySide6.QtGui import (QColor, QIcon, QImage, QPainter, QPen, QPixmap, QShortcut, QKeySequence)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-    QMainWindow, QMenu, QMessageBox, QFrame, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider,
-    QLineEdit, QListWidget, QListWidgetItem, QComboBox, QFormLayout, QInputDialog,
-    QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QFrame, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QListWidget, QListWidgetItem, QComboBox, QFormLayout, QInputDialog, QVBoxLayout, QWidget)
 
 from analysis import Analysis
 import lyrics_io as lio
-import lyrics_netease as lnet
-from netease_ui import (NeteaseDialog, NeteaseFetchWorker, NeteaseSearchWorker,
-                        NeteaseWorker, _NET_THREADS)
+from netease_ui import (NeteaseDialog, NeteaseFetchWorker, NeteaseWorker, _NET_THREADS)
 import project_builder as pb
 import project_io as pio
 import presets as prs
 from editors import LyricsDialog, SectionsDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.3.0"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -1466,15 +1457,16 @@ class MainWindow(QMainWindow):
         if (lang == "en") == I18N.is_en():
             return
         self._save_ui_state()
-        argv = [a for a in sys.argv[1:] if a != "--shot"]
+        cmd, env = build_lang_restart(lang)
         try:
-            if getattr(sys, "frozen", False):
-                cmd = [sys.executable] + argv
-            else:
-                cmd = [sys.executable, os.path.abspath(sys.argv[0])] + argv
-            subprocess.Popen(cmd, close_fds=True)
-        finally:
-            QApplication.instance().quit()
+            subprocess.Popen(cmd, close_fds=True, env=env)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, I18N.t("切换语言失败"), str(e))
+            self.cmb_lang.blockSignals(True)
+            self.cmb_lang.setCurrentIndex(self.cmb_lang.findData("en" if I18N.is_en() else "zh"))
+            self.cmb_lang.blockSignals(False)
+            return
+        QApplication.instance().quit()
 
     def _save_ui_state(self):
         try:
@@ -2192,6 +2184,41 @@ def _selfcheck_report():
         with open(out, "w", encoding="utf-8") as f:
             f.write(text + "\n")
     return text, out
+
+
+
+_RESTART_ENV_DROP_PREFIXES = ("_MEI", "_PYI_", "PYTHON")
+
+
+def build_lang_restart(lang: str):
+    """切换语言后重启自身：过滤旧 --lang，清掉 PyInstaller onefile 继承的环境变量。
+
+    直接 Popen(sys.executable) 会让子进程继承 _MEIPASS2/_PYI_* 等变量，父进程退出时
+    临时解包目录被删，子进程就会报 "Failed to import encodings module"。
+    """
+    argv = [a for a in sys.argv[1:] if a != "--shot"]
+    out = []
+    skip = False
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a == "--lang":
+            skip = True
+            continue
+        if a.startswith("--lang="):
+            continue
+        out.append(a)
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable] + out
+    else:
+        cmd = [sys.executable, os.path.abspath(sys.argv[0])] + out
+    if lang == "en":
+        cmd += ["--lang", "en"]
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(_RESTART_ENV_DROP_PREFIXES)}
+    env["BEATSYNC_LANG"] = lang
+    return cmd, env
 
 
 def main():

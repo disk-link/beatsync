@@ -172,7 +172,6 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
         "palette": palette or "",
         "sections": sections or [],
         # 分段分镜：[{start, style?, palette?}, ...]，空=整片统一
-        "sections": sections or [],
         "env": frame_env(a),
         "onsets": onsets,
         "spec": spec,
