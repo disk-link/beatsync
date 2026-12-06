@@ -353,12 +353,13 @@ fn draw_decor_alt(
                 let ss = (tt - mm as f64 * 60.0) as i64;
                 let ff = ((tt.fract() * fps) as i64) % (fps as i64).max(1);
                 let tc = format!("{:02}:{:02}:{:02}", mm, ss, ff);
+                // 时间码放右上（歌名下方），避开底部四角小字与字幕带
                 let tw = m.width(24.0, &tc);
-                // 抬到 h-92：避开底部四角小字（基线 h-40）
-                m.draw_tracked(pm, w - w * 0.07 - tw, h - 92.0, 24.0, 0.10, &tc, accent, 0.95);
+                m.draw_tracked(pm, w - w * 0.07 - tw, 104.0, 24.0, 0.10, &tc, accent, 0.95);
+                // REC 放左上角标题下方，避开右上角的歌名/歌手
                 let blink = if (beat.floor() as i64) % 2 == 0 { 1.0 } else { 0.35 };
-                circle(pm, w - w * 0.07 - 74.0, 50.0, 7.0, accent, blink);
-                m.draw_tracked(pm, w - w * 0.07 - 58.0, 58.0, 20.0, 0.28, "REC", accent, blink);
+                circle(pm, w * 0.07 + 6.0, 92.0, 6.0, accent, blink);
+                m.draw_tracked(pm, w * 0.07 + 20.0, 99.0, 18.0, 0.28, "REC", accent, blink);
             }
         }
         Lay::Hud => {

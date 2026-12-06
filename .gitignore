@@ -24,8 +24,5 @@ beatsync-selfcheck.txt
 *.log
 
 app/build/
-dist/
-target/
 *.zip
-*.log
 .i18n-bak/

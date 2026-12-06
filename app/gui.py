@@ -30,7 +30,7 @@ import presets as prs
 from editors import LyricsDialog, SectionsDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)

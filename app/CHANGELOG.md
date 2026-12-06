@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.3.1 — 2026-12-07
+- VHS 版式装饰位置再修：REC 移到左上（标题下方），时间码移到右上（歌手下方），都不再压字幕带或底部四角小字。
+- 仓库清理：移除误提交的 `app/build/` 与旧源码 zip，体积从 85MB 降到 43MB；`.gitignore` 补 build/dist/target/zip。
+
 ## v2.3.0 — 2026-12-06
 - 修「无法切换英文」：切语言原来用 `subprocess.Popen(sys.executable)` 重启，PyInstaller onefile 子进程继承 `_MEI*`/`_PYI_*`/`PYTHON*` 环境变量，父进程退出删掉解包目录后子进程起不来（报 `Failed to import encodings module`）。现在重启前清理这些变量、过滤旧 `--lang`，启动失败会回滚下拉并提示，不会崩。
 - 英文界面补全：预设、分段、歌词编辑、图层分组与全部参数标签共 64 条缺译，EN 词典 331 条、无漏翻。
