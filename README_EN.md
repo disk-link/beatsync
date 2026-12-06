@@ -13,12 +13,16 @@ A beat-synced music-video generator: drop in an audio file, get an editor with a
 ## Features
 
 - Beat analysis (BPM / phase / onset envelope / spectrum), waveform with beat grid, live preview rendered by the same Rust core that exports the final video.
-- Lyrics: built-in demo lyrics, `.lrc` / plain text import, or **auto-fetch from NetEase Cloud Music** (search, pick a version, translation lines included).
-- 9 visual styles — **Bauhaus**, **Neon**, **Acid**, **Mono**, **Tape**, **VHS**, **HUD**, **Zine**, **Minimal** — switching changes the whole layout (background, title, lyric treatment, corner furniture), not just the palette.
-- 29 toggleable layers and ~40 parameters: radial spectrum, beat rings, ray bursts, tossed shapes, grain, hatch, vignette, scanlines, halftone, letterbox, impact rings, flash, light sweep…
-- 8 extra effects: toss ghost trails, beat bursts, bottom waveform, floating dust, camera shake, RGB split, glitch slices, beat zoom. Most of them can **trigger adaptively on the beat envelope**.
-- Export: whole song or a time range, with a queue; parallel rendering (`--jobs`) and tunable x264 settings.
-- Project files (`.bsproj`), BPM/phase manual correction, single-file Windows build.
+- **5 layouts** — Bauhaus, VHS, HUD, Zine, Minimal — each with its own background, title, lyric treatment and corner furniture.
+- **10 color palettes** — Classic, Neon, Acid, Mono, Tape, Sunset, Forest, Ice, Candy, plus a custom palette that can be extracted from the album cover.
+- **10 background variants** per palette (grid, big circle, rings, halftone, color bands, offset blocks, dot field…).
+- 30+ toggleable layers and ~40 parameters: radial spectrum, beat rings, ray bursts, tossed shapes, grain, hatch, vignette, scanlines, halftone, letterbox, impact rings, flash, light sweep, bokeh, tape stripes, rain…
+- 11 extra effects (ghost trails, beat bursts, waveform, dust, shake, RGB split, glitch, beat zoom, bokeh, tape stripes, rain); most can **trigger on the beat envelope**.
+- Presets (7 built-in + custom), sections that override layout / palette / layers per time range.
+- Lyrics: `.lrc` / plain-text import, **NetEase search & auto-match** with translation lines, lyric editor, per-character karaoke highlight.
+- Song info & cover: fill title/artist/album/year from NetEase, download the cover, derive a palette from it.
+- Export: whole song or a range, with a queue; parallel rendering (`--jobs`) and tunable x264 settings.
+- Project files (`.bsproj`), BPM/phase manual correction, single-file Windows build, Chinese/English UI.
 
 ## Screenshots
 
@@ -52,7 +56,7 @@ ffmpeg is resolved from `BEATSYNC_FFMPEG` → `vendor/ffmpeg.exe` → `PATH`; yo
 
 1. **Open audio** (flac / mp3 / wav / m4a / aac).
 2. Wait for the analysis; drag the waveform or slider to seek.
-3. Pick a **style**; fine-tune **layers** (click a layer to see only its parameters).
+3. Pick a **layout** and a **palette**; fine-tune **layers** (click a layer to see only its parameters).
 4. Lyrics: *Lyrics → Import…*, or *Fetch from NetEase…*, or keep the built-in demo lines.
 5. Hit **Export video** — choose a range if you want a teaser clip.
 
@@ -70,23 +74,30 @@ beatsync-core render --project project.json --frame 900 --png out.png
 beatsync-core render --project project.json --start 30 --end 90 --jobs 6 --preset veryfast --crf 21
 
 # export from the frozen GUI build
-beatsync.exe --audio "song.flac" --export "out.mp4" --style neon --start 0 --end 12
+beatsync.exe --audio "song.flac" --export "out.mp4" --style vhs --palette neon --start 0 --end 12
 ```
 
 ## Performance
 
-Measured on a 12-thread desktop, 1920×1080, 30 fps, 3684 frames:
+Measured on a 12-thread desktop, 1920×1080, 30 fps:
 
-| Version | Time | Speed | Output |
-| --- | --- | --- | --- |
-| v1.2.1 | 537 s | 6.9 fps | 168 MB |
-| v1.3.0+ | 206 s | 17.9 fps | 112 MB (crf 21) |
+| Metric | Value |
+| --- | --- |
+| Single frame (default layers) | ≈ 48 ms |
+| Single frame (all effects) | ≈ 67 ms |
+| Full 3684-frame export | ≈ 2–3 min (parallel, depends on bitrate) |
+| Preview (0.5×) | 20–25 ms/frame, warm process + LRU cache |
 
-Parallel rendering: frames are rendered on N threads and written to ffmpeg in order; pixels are identical to single-threaded output.
+See [docs/PERF.md](docs/PERF.md) for details.
 
 ## Privacy
 
-The repo contains no personal paths, music files or credentials. The GUI stores its last session in `%APPDATA%\beatsync\ui-state.json` locally and never uploads anything; network access is only used when you ask for NetEase lyrics.
+The repo contains no personal paths, music files or credentials. The GUI stores its last session in `%APPDATA%\beatsync\ui-state.json` locally and never uploads anything; network access is only used when you ask for NetEase lyrics or song info.
+
+## Contributing / versions
+
+- Changelog: [CHANGELOG.md](CHANGELOG.md) (work in progress lives under `Unreleased`).
+- Versioning and release rules: [VERSIONING.md](VERSIONING.md).
 
 ## License
 
