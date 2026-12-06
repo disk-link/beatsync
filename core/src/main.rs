@@ -1313,23 +1313,54 @@ include!("alt_styles.rs");
 
 // ---------- 附加特效层（v1.6.1） ----------
 
+
+/// 按行分块并行处理整帧缓冲区（每帧调用一次，线程数取可用核数，行内闭包可读共享 src）。
+fn par_rows(out: &mut [u8], row_bytes: usize, f: impl Fn(usize, &mut [u8]) + Sync + Send) {
+    let total = out.len() / row_bytes.max(1);
+    let nthreads = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(4)
+        .clamp(1, 10)
+        .min(total.max(1));
+    if total < 96 || nthreads == 1 {
+        for (y, row) in out.chunks_mut(row_bytes).enumerate() {
+            f(y, row);
+        }
+        return;
+    }
+    let chunk = total.div_ceil(nthreads);
+    let fref = &f;
+    std::thread::scope(|scope| {
+        for (i, band) in out.chunks_mut(chunk * row_bytes).enumerate() {
+            let base = i * chunk;
+            scope.spawn(move || {
+                for (k, row) in band.chunks_mut(row_bytes).enumerate() {
+                    fref(base + k, row);
+                }
+            });
+        }
+    });
+}
+
 fn shake_pixels(pm: &mut Pixmap, dx: i32, dy: i32) {
-    let w = pm.width() as i32;
-    let h = pm.height() as i32;
     if dx == 0 && dy == 0 {
         return;
     }
+    let w = pm.width() as usize;
+    let h = pm.height() as usize;
+    let row = w * 4;
     let src = pm.data().to_vec();
-    let mut out = src.clone();
-    for y in 0..h {
+    let mut out = vec![0u8; src.len()];
+    let (w_i, h_i) = (w as i32, h as i32);
+    let (dx, dy) = (dx, dy);
+    par_rows(&mut out, row, |y, drow| {
+        let sy = (y as i32 - dy).clamp(0, h_i - 1) as usize;
+        let srow = &src[sy * row..sy * row + row];
         for x in 0..w {
-            let sx = (x - dx).clamp(0, w - 1) as usize;
-            let sy = (y - dy).clamp(0, h - 1) as usize;
-            let i = ((y * w + x) as usize) * 4;
-            let si = (sy * w as usize + sx) * 4;
-            out[i..i + 4].copy_from_slice(&src[si..si + 4]);
+            let sx = (x as i32 - dx).clamp(0, w_i - 1) as usize;
+            drow[x * 4..x * 4 + 4].copy_from_slice(&srow[sx * 4..sx * 4 + 4]);
         }
-    }
+    });
     pm.data_mut().copy_from_slice(&out);
 }
 
@@ -1337,22 +1368,25 @@ fn zoom_frame(pm: &mut Pixmap, scale: f32) {
     if (scale - 1.0).abs() < 0.0005 {
         return;
     }
-    let w = pm.width() as i32;
-    let h = pm.height() as i32;
+    let w = pm.width() as usize;
+    let h = pm.height() as usize;
+    let row = w * 4;
     let src = pm.data().to_vec();
-    let mut out = src.clone();
+    let mut out = vec![0u8; src.len()];
     let cx = (w as f32 - 1.0) * 0.5;
     let cy = (h as f32 - 1.0) * 0.5;
     let inv = 1.0 / scale;
-    for y in 0..h {
-        for x in 0..w {
-            let sx = ((x as f32 - cx) * inv + cx).round().clamp(0.0, (w - 1) as f32) as usize;
-            let sy = ((y as f32 - cy) * inv + cy).round().clamp(0.0, (h - 1) as f32) as usize;
-            let i = ((y * w + x) as usize) * 4;
-            let si = (sy * w as usize + sx) * 4;
-            out[i..i + 4].copy_from_slice(&src[si..si + 4]);
-        }
+    let mut xs = vec![0usize; w];
+    for (x, v) in xs.iter_mut().enumerate() {
+        *v = ((x as f32 - cx) * inv + cx).round().clamp(0.0, (w - 1) as f32) as usize;
     }
+    par_rows(&mut out, row, |y, drow| {
+        let sy = ((y as f32 - cy) * inv + cy).round().clamp(0.0, (h - 1) as f32) as usize;
+        let srow = &src[sy * row..sy * row + row];
+        for (x, sx) in xs.iter().enumerate() {
+            drow[x * 4..x * 4 + 4].copy_from_slice(&srow[sx * 4..sx * 4 + 4]);
+        }
+    });
     pm.data_mut().copy_from_slice(&out);
 }
 
@@ -1360,58 +1394,60 @@ fn rgb_split(pm: &mut Pixmap, px: i32, strength: f32) {
     if px <= 0 || strength <= 0.0 {
         return;
     }
-    let w = pm.width() as i32;
-    let h = pm.height() as i32;
+    let w = pm.width() as usize;
+    let h = pm.height() as usize;
+    let row = w * 4;
     let src = pm.data().to_vec();
-    let mut out = src.clone();
-    let mix = |o: f32, n: f32| -> u8 { (o * (1.0 - strength) + n * strength) as u8 };
-    for y in 0..h {
-        let row = (y * w) as usize;
+    let mut out = vec![0u8; src.len()];
+    let (w_i, keep) = (w as i32, 1.0 - strength);
+    par_rows(&mut out, row, |_y, drow| {
+        let srow = &src[_y * row.._y * row + row];
         for x in 0..w {
-            let xr = (x + px).clamp(0, w - 1) as usize;
-            let xb = (x - px).clamp(0, w - 1) as usize;
-            let i = (row + x as usize) * 4;
-            let jr = (row + xr) * 4;
-            let jb = (row + xb) * 4;
-            let a = src[i + 3];
-            let rr = mix(src[i] as f32, src[jr] as f32).min(a);
-            let bb = mix(src[i + 2] as f32, src[jb + 2] as f32).min(a);
-            out[i] = rr;
-            out[i + 1] = src[i + 1].min(a);
-            out[i + 2] = bb;
+            let xr = (x as i32 + px).clamp(0, w_i - 1) as usize;
+            let xb = (x as i32 - px).clamp(0, w_i - 1) as usize;
+            let i = x * 4;
+            let a = srow[i + 3];
+            let rr = (srow[i] as f32 * keep + srow[xr * 4] as f32 * strength) as u8;
+            let bb = (srow[i + 2] as f32 * keep + srow[xb * 4 + 2] as f32 * strength) as u8;
+            drow[i] = rr.min(a);
+            drow[i + 1] = srow[i + 1].min(a);
+            drow[i + 2] = bb.min(a);
+            drow[i + 3] = a;
         }
-    }
+    });
     pm.data_mut().copy_from_slice(&out);
 }
 
 fn glitch_slices(pm: &mut Pixmap, frame: u32, pulse: f32, bands: i32, amt: f32, rate: f32) {
-    let w = pm.width() as i32;
-    let h = pm.height() as i32;
-    let bands = bands.max(2);
+    let w = pm.width() as usize;
+    let h = pm.height() as usize;
+    let bands = bands.max(2) as usize;
     let bh = (h / bands).max(1);
     if hash(frame as f64 * 0.731) as f32 > 0.35 + rate.clamp(0.0, 1.0) * 0.5 + pulse * 0.4 {
         return;
     }
+    let row = w * 4;
     let src = pm.data().to_vec();
-    let mut out = src.clone();
-    for b in 0..bands {
-        let off = ((hash(frame as f64 * 7.7 + b as f64 * 3.1) as f32 - 0.5) * 2.0 * amt
+    let mut out = vec![0u8; src.len()];
+    let mut offs = vec![0i32; bands];
+    for (b, o) in offs.iter_mut().enumerate() {
+        *o = ((hash(frame as f64 * 7.7 + b as f64 * 3.1) as f32 - 0.5) * 2.0 * amt
             * (0.4 + pulse)) as i32;
-        if off == 0 {
-            continue;
-        }
-        let y0 = b * bh;
-        let y1 = ((b + 1) * bh).min(h);
-        for y in y0..y1 {
-            let row = (y * w) as usize;
-            for x in 0..w {
-                let sx = (x + off).rem_euclid(w) as usize;
-                let i = (row + x as usize) * 4;
-                let si = (row + sx) * 4;
-                out[i..i + 4].copy_from_slice(&src[si..si + 4]);
-            }
-        }
     }
+    let offs = offs;
+    par_rows(&mut out, row, |y, drow| {
+        let b = (y / bh).min(bands - 1);
+        let off = offs[b];
+        let srow = &src[y * row..y * row + row];
+        if off == 0 {
+            drow.copy_from_slice(srow);
+            return;
+        }
+        let shift = (off.rem_euclid(w as i32)) as usize * 4;
+        let tail = row - shift;
+        drow[..tail].copy_from_slice(&srow[shift..]);
+        drow[tail..].copy_from_slice(&srow[..shift]);
+    });
     pm.data_mut().copy_from_slice(&out);
 }
 
@@ -2012,8 +2048,28 @@ fn grain(pm: &mut Pixmap, w: f32, h: f32, strength: f32) {
             return;
         }
         let passes = (reps.floor() as i32).max(1) + if reps.fract() > 0.5 { 1 } else { 0 };
+        let _ = (&r, &paint);
+        // 逐行并行做 Multiply 混合：目标不透明，Multiply 简化为
+        // out = dst*(255-sa)/255 + src*dst/255（src 为预乘值）。
+        let tw = g.width() as usize;
+        let row = pm.width() as usize * 4;
+        let gd = g.data();
         for _ in 0..passes {
-            pm.fill_rect(r, &paint, Transform::identity(), None);
+            let data = pm.data_mut();
+            par_rows(data, row, |y, drow| {
+                let ty = (y % 256) * tw * 4;
+                for x in 0..(drow.len() / 4) {
+                    let si = ty + (x % 256) * 4;
+                    let sa = gd[si + 3] as u32;
+                    let inv = 255 - sa;
+                    for c in 0..3 {
+                        let d = drow[x * 4 + c] as u32;
+                        let sc = gd[si + c] as u32;
+                        let v = (d * inv + sc * d + 127) / 255;
+                        drow[x * 4 + c] = v.min(255) as u8;
+                    }
+                }
+            });
         }
     }
 }
