@@ -1,8 +1,8 @@
 """批量补齐本地歌词：扫描音乐目录，用网易云补 missing / 空 / 纯音乐占位 的 .lrc。
 
 用法：
-  python lrc_backfill.py --folder "D:\\文件\\Music\\音乐"                 # 只报告（dry-run）
-  python lrc_backfill.py --folder "D:\\文件\\Music\\音乐" --write         # 写 missing/空 的 .lrc
+  python lrc_backfill.py --folder "D:\\Music"                 # 只报告（dry-run）
+  python lrc_backfill.py --folder "D:\\Music" --write         # 写 missing/空 的 .lrc
   python lrc_backfill.py --folder ... --write --overwrite                # 连"纯音乐"占位也覆盖（先备份 .lrc.bak）
   python lrc_backfill.py --folder ... --limit 20 --json report.json      # 限流 + 落报告
 
