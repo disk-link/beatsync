@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+*.spec.bak
+
+# Rust
+core/target/
+
+# 媒体与生成物
+*.mp4
+*.flac
+*.wav
+*.mp3
+custom-tests/
+.drawai-motion/
+backups/
+*.bsproj
+
+# 本机状态
+beatsync-selfcheck.txt
+*.log

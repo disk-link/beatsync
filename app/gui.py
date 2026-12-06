@@ -1,0 +1,1945 @@
+"""beatsync v1.5.1：PySide6 界面 + Rust 渲染核心。
+
+界面：打开音频 → Python 分析（BPM/相位/包络）→ 波形 + 拍网格 + 实时预览（QPainter）
+导出：写 project.json → 调用 beatsync-core.exe（tiny-skia 光栅 + ffmpeg）→ mp4
+"""
+
+import json
+import os
+from collections import OrderedDict
+import sys
+import tempfile
+import time
+
+from PySide6.QtCore import QProcess, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QBrush, QPainterPath,
+                           QPixmap, QPolygonF, QShortcut, QKeySequence)
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
+    QMainWindow, QMenu, QMessageBox, QFrame, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider,
+    QLineEdit, QListWidget, QListWidgetItem, QComboBox, QFormLayout,
+    QVBoxLayout, QWidget,
+)
+
+from analysis import Analysis
+import lyrics_io as lio
+import lyrics_netease as lnet
+from netease_ui import (NeteaseDialog, NeteaseFetchWorker, NeteaseSearchWorker,
+                        NeteaseWorker, _NET_THREADS)
+import project_builder as pb
+import project_io as pio
+from export_dialog import ExportDialog
+
+APP_VERSION = "1.5.3"
+
+PAPER = (0xF1, 0xE9, 0xDA)
+INK = (0x11, 0x11, 0x11)
+RED = (0xE0, 0x3C, 0x31)
+YEL = (0xF2, 0xB7, 0x05)
+BLU = (0x1E, 0x4F, 0xA3)
+SCHEMES = [(PAPER, INK, RED), (RED, PAPER, INK), (INK, PAPER, YEL),
+           (YEL, INK, RED), (BLU, PAPER, RED)]
+
+def _runtime_dirs():
+    """候选目录：打包后的 exe 同目录、PyInstaller 解包目录、源码目录。"""
+    out = []
+    if getattr(sys, "frozen", False):
+        out.append(os.path.dirname(os.path.abspath(sys.executable)))
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        out.append(base)
+    out.append(os.path.dirname(os.path.abspath(__file__)))
+    uniq = []
+    for d in out:
+        if d and d not in uniq:
+            uniq.append(d)
+    return uniq
+
+
+def _find_core():
+    env = os.environ.get("BEATSYNC_CORE")
+    if env and os.path.exists(env):
+        return os.path.abspath(env)
+    for d in _runtime_dirs():
+        for name in ("beatsync-core.exe", "beatsync-core"):
+            cand = os.path.join(d, name)
+            if os.path.exists(cand):
+                return cand
+        cand = os.path.abspath(os.path.join(d, "..", "beatsync-core", "target", "release", "beatsync-core.exe"))
+        if os.path.exists(cand):
+            return cand
+    return os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "beatsync-core",
+                                        "target", "release", "beatsync-core.exe"))
+
+
+CORE = _find_core()
+
+# 中间文件一律放系统临时目录：程序目录或输出目录只读时也能工作（非管理员场景）
+TEMP_DIR = tempfile.gettempdir()
+PREVIEW_JSON = os.path.join(TEMP_DIR, "beatsync-preview-%d.json" % os.getpid())
+EXPORT_JSON = os.path.join(TEMP_DIR, "beatsync-project-%d.json" % os.getpid())
+
+
+def _user_dirs():
+    """当前用户可写的“常用导出目录”：Qt 的已知文件夹 → 英文/中文名字 → 家目录。"""
+    out = []
+    try:
+        from PySide6.QtCore import QStandardPaths
+        for loc in (QStandardPaths.MoviesLocation, QStandardPaths.DesktopLocation, QStandardPaths.HomeLocation):
+            d = QStandardPaths.writableLocation(loc)
+            if d and os.path.isdir(d) and d not in out:
+                out.append(d)
+    except Exception:
+        pass
+    home = os.path.expanduser("~")
+    for sub in ("Videos", "视频", "Desktop", "桌面"):
+        d = os.path.join(home, sub)
+        if os.path.isdir(d) and d not in out:
+            out.append(d)
+    if home not in out:
+        out.append(home)
+    return out
+
+
+def _find_ffmpeg():
+    """ffmpeg 查找：环境变量 → 运行目录/vendor → PATH。"""
+    import shutil
+    env = os.environ.get("BEATSYNC_FFMPEG")
+    if env and os.path.exists(env):
+        return os.path.abspath(env)
+    for d in _runtime_dirs():
+        cand = os.path.join(d, "vendor", "ffmpeg.exe")
+        if os.path.exists(cand):
+            return cand
+        cand = os.path.join(d, "ffmpeg.exe")
+        if os.path.exists(cand):
+            return cand
+    return shutil.which("ffmpeg") or "ffmpeg"
+
+
+def _ffmpeg_ok(bin_path):
+    import shutil
+    if bin_path and bin_path != "ffmpeg" and os.path.exists(bin_path):
+        return True
+    return shutil.which(bin_path or "ffmpeg") is not None
+
+
+def _default_export_path():
+    """默认导出到当前用户的视频目录；避免默认落在需要管理员权限的位置。"""
+    for d in _user_dirs():
+        return os.path.join(d, "beatsync.mp4")
+    return os.path.join(os.path.expanduser("~"), "beatsync.mp4")
+
+
+def _fallback_outputs(out_path):
+    """输出被拒时的备用位置（当前用户可写目录 + 临时目录）。"""
+    name = os.path.basename(out_path)
+    alts = [os.path.join(d, name) for d in _user_dirs()]
+    alts.append(os.path.join(TEMP_DIR, name))
+    return [x for x in alts if os.path.abspath(x) != os.path.abspath(out_path)]
+# 预览渲染缩放：0.5 = 半分辨率（快 4 倍，显示够用）；想要更锐改 1.0；导出不受影响。
+PREVIEW_SCALE = 0.5
+# 预览帧缓存：0.5 倍图约 2MB/帧，80 帧 ≈ 160MB
+PREVIEW_CACHE = 80
+FFMPEG = _find_ffmpeg()  # 可用「工程 → 选择 ffmpeg…」替换
+DEFAULT_AUDIO = os.environ.get("BEATSYNC_AUDIO", "")  # 启动自动打开的音频，留空则空状态
+
+STYLE = """
+QWidget { background: #14141a; color: #e9e4d8; font-family: "Microsoft YaHei UI", "Segoe UI"; font-size: 13px; }
+QLabel#Title { font-size: 26px; font-weight: 700; letter-spacing: 1px; color: #f1e9da; }
+QLabel#Badge { background: #e03c31; color: #f1e9da; border-radius: 4px; padding: 2px 8px; font-size: 11px; font-weight: 700; }
+QLabel#Path { color: #8f8a7f; font-size: 13px; }
+QLabel#Caption { color: #7d7a70; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
+QLabel#Time { color: #f2b705; font-family: "Cascadia Mono", "Consolas"; font-size: 13px; }
+QLabel#Chip { background: #1e1e26; border: 1px solid #2a2a34; border-radius: 12px; padding: 4px 12px; color: #c9c3b4; font-size: 12px; }
+QLabel#ChipOn { background: #23232d; border: 1px solid #3a3a46; border-radius: 12px; padding: 4px 12px; color: #f1e9da; font-size: 12px; }
+QLabel#Status { color: #8f8a7f; font-size: 12px; }
+QFrame#Card { background: #1a1a21; border: 1px solid #262630; border-radius: 10px; }
+QPushButton { background: #252530; color: #e9e4d8; border: 1px solid #32323e; border-radius: 8px; padding: 8px 16px; font-size: 13px; }
+QPushButton:hover { background: #2f2f3c; border-color: #45455a; }
+QPushButton:pressed { background: #1c1c25; }
+QPushButton#Primary { background: #e03c31; border: none; color: #f1e9da; font-weight: 700; }
+QPushButton#Primary:hover { background: #ef5147; }
+QPushButton#Play { background: #f2b705; color: #14141a; border: none; border-radius: 10px; font-size: 20px; font-weight: 700; }
+QPushButton#Play:hover { background: #ffc72c; }
+QScrollBar:horizontal { height: 0px; }
+QSlider::groove:horizontal { height: 6px; background: #262630; border-radius: 3px; }
+QSlider::handle:horizontal { background: #f2b705; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
+QSlider::sub-page:horizontal { background: #e03c31; border-radius: 3px; }
+QProgressBar { background: #262630; border: none; border-radius: 4px; text-align: center; color: #14141a; font-size: 10px; }
+QProgressBar::chunk { background: #f2b705; border-radius: 4px; }
+QDialog { background: #14141a; }
+QCheckBox { color: #e9e4d8; spacing: 9px; font-size: 13px; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #3a3a46; border-radius: 4px; background: #1e1e26; }
+QCheckBox::indicator:hover { border-color: #5a5a70; }
+QCheckBox::indicator:checked { background: #f2b705; border: 1px solid #f2b705; }
+QToolTip { background: #23232d; color: #e9e4d8; border: 1px solid #3a3a46; }
+QScrollArea { background: transparent; }
+QScrollArea > QWidget > QWidget { background: transparent; }
+QLabel#SectionTitle { color: #f2b705; font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+QLabel#GroupTitle { color: #9a97a8; font-size: 11px; font-weight: 700; margin-top: 8px; }
+QLabel#ParamName { color: #cfc9d8; font-size: 12px; }
+QDoubleSpinBox { background: #14141a; color: #e9e4d8; border: 1px solid #2c2c36; border-radius: 6px; padding: 3px 6px; }
+QDoubleSpinBox:focus { border-color: #f2b705; }
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 14px; background: #1e1e26; border: none; }
+QMessageBox { background: #1a1a21; }
+"""
+
+
+
+def qc(c):
+    return QColor(*c)
+
+
+class AnalyzeThread(QThread):
+    done = Signal(object)
+    fail = Signal(str)
+
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+
+    def run(self):
+        try:
+            self.done.emit(Analysis(self.path))
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            self.log.emit(traceback.format_exc())
+            self.fail.emit(f"{type(e).__name__}: {e}")
+
+
+class ExportThread(QThread):
+    progress = Signal(int, int)
+    log = Signal(str)
+    done = Signal(str)
+    fail = Signal(str)
+
+    def __init__(self, audio, analysis, out_path, layers=None, params=None, lyrics=None,
+                 start_sec=None, end_sec=None, style=None):
+        super().__init__()
+        self.audio = audio
+        self.analysis = analysis
+        self.out_path = out_path
+        self.layers = layers or {}
+        self.params = params or {}
+        self.lyrics = lyrics
+        self.start_sec = start_sec
+        self.end_sec = end_sec
+        self.style = style
+        self.ffmpeg = FFMPEG
+
+    def run(self):
+        import shutil
+        import subprocess
+
+        def tail_of(lines):
+            good = [x for x in lines if x.strip()][-6:]
+            return " | ".join(good) or "（core 没有输出）"
+
+        try:
+            # ---- 导出前自检：把"环境问题"提前说清楚，而不是只报 core 退出码 ----
+            if not os.path.exists(CORE):
+                self.fail.emit(f"找不到渲染核心：{CORE}" + chr(10) + "先跑一次 cargo build --release")
+                return
+            if not _ffmpeg_ok(self.ffmpeg):
+                self.fail.emit("找不到 ffmpeg：请点「工程 → 选择 ffmpeg…」指定 ffmpeg.exe，或把它加入 PATH")
+                return
+            out_dir = os.path.dirname(os.path.abspath(self.out_path)) or "."
+            if not os.path.isdir(out_dir):
+                try:
+                    os.makedirs(out_dir, exist_ok=True)
+                except OSError as e:
+                    self.fail.emit(f"输出目录不存在且无法创建：{out_dir}" + chr(10) + str(e))
+                    return
+            def dir_writable(d):
+                try:
+                    probe = os.path.join(d, ".beatsync-write-test")
+                    with open(probe, "wb") as f:
+                        f.write(b"0")
+                    os.remove(probe)
+                    return True
+                except OSError:
+                    return False
+
+            # 输出目录不可写（常见：非管理员去写管理员建的文件/目录）→ 回退到用户可写目录
+            writable = dir_writable(out_dir)
+            if writable:
+                try:
+                    free_mb = shutil.disk_usage(out_dir).free / 1024 / 1024
+                except OSError:
+                    free_mb = 999999.0
+                if free_mb < 200:
+                    writable = False
+                    self.log.emit("目标磁盘剩余不足 200MB，改用备用目录")
+            else:
+                self.log.emit("输出目录不可写（权限不足），自动改用备用目录")
+
+            stem, ext = os.path.splitext(self.out_path)
+            candidates = [self.out_path]
+            if os.path.exists(self.out_path):
+                try:
+                    with open(self.out_path, "ab"):
+                        pass
+                except OSError:
+                    candidates = [f"{stem}-2{ext}", f"{stem}-3{ext}"]
+                    self.log.emit("目标文件被占用或只读，改用：" + os.path.basename(candidates[0]))
+            if not writable:
+                candidates = []
+            for alt in _fallback_outputs(self.out_path):
+                if alt not in candidates:
+                    candidates.append(alt)
+
+            a = self.analysis
+            proj = pb.build(self.audio, a, self.out_path, layers=self.layers,
+                             params=self.params, lyrics=self.lyrics,
+                             bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
+                             phase=a.phase + getattr(self, "phase_nudge", 0.0),
+                             style=self.style)
+            json_path = EXPORT_JSON
+            fps = float(proj.get("fps") or 30.0)
+            f0 = int(round(self.start_sec * fps)) if self.start_sec else 0
+            f1 = int(round(self.end_sec * fps)) if self.end_sec else int(proj["frames"])
+            f0 = max(0, min(int(proj["frames"]) - 1, f0))
+            f1 = max(f0 + 1, min(int(proj["frames"]), f1))
+            total = f1 - f0
+            last_err = ""
+            for idx, target in enumerate(candidates[:3]):
+                # 日志一律写系统临时目录：目标目录可能不可写（非管理员/只读位置）
+                log_path = os.path.join(TEMP_DIR, os.path.basename(target) + ".log")
+                lines = []
+                try:
+                    proj["out"] = target
+                    pb.write(proj, json_path)
+                except RuntimeError as e:
+                    self.fail.emit(str(e))
+                    return
+                self.log.emit("project.json → " + json_path)
+                self.log.emit("core → " + CORE)
+                with open(log_path, "w", encoding="utf-8") as lf:
+                    lf.write(f"audio: {self.audio}\nout: {target}\nproject: {json_path}\n\n")
+                    cmd = [CORE, "render", "--project", json_path]
+                    if f0 > 0:
+                        cmd += ["--start", str(f0)]
+                    if f1 < int(proj["frames"]):
+                        cmd += ["--end", str(f1)]
+                    p = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                        bufsize=1,
+                    )
+                    for line in p.stdout:
+                        line = line.rstrip("\n")
+                        lf.write(line + "\n")
+                        if line.startswith("FRAME "):
+                            parts = line.split()
+                            if len(parts) >= 3:
+                                self.progress.emit(int(parts[1]), total)
+                        else:
+                            lines.append(line.strip())
+                            self.log.emit(line.strip())
+                    code = p.wait()
+                    lf.write(f"\nexit code: {code}\n")
+                if code == 0:
+                    self.done.emit(target)
+                    return
+                last_err = (f"core 退出码 {code}" + chr(10) + "最后几行：" + tail_of(lines)
+                            + chr(10) + "完整日志：" + log_path)
+                retryable = ("Permission denied" in last_err or "Error opening output" in last_err
+                             or "being used by another process" in last_err)
+                if retryable and idx + 1 < len(candidates):
+                    self.log.emit("写入被拒绝，换名重试：" + os.path.basename(candidates[idx + 1]))
+                    continue
+                break
+            self.fail.emit(last_err or "导出失败")
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            self.log.emit(traceback.format_exc())
+            self.fail.emit(f"{type(e).__name__}: {e}")
+
+
+class WaveWidget(QWidget):
+    seeked = Signal(float)
+
+    def __init__(self):
+        super().__init__()
+        self.a = None
+        self.t = 0.0
+        self.setMinimumHeight(110)
+        self._bg = None          # 静态层（拍网格 + 波形）缓存成 pixmap
+        self._bg_key = None
+        self._beat_xs = []       # 预计算的小节/拍像素位置
+        self._env_max = 1.0
+
+    def set_data(self, a, t):
+        if a is not self.a:
+            self._rebuild_beat_xs(a)
+            self._bg = None
+        self.a = a
+        self.t = t
+        self.update()
+
+    def _rebuild_beat_xs(self, a):
+        self._beat_xs = []
+        env = getattr(a, "env", None) if a is not None else None
+        if env is None or len(env) == 0:
+            return
+        w = self.width()
+        env = a.env
+        self._env_max = max(1e-9, max(env))
+        k = a.beat_at(0.0) - 1
+        beat_px = w / max(1e-6, a.duration / (60.0 / a.bpm))
+        while True:
+            t = a.beat_time(k)
+            if t > a.duration:
+                break
+            if t >= 0:
+                self._beat_xs.append((t / a.duration * w, k, beat_px))
+            k += 1
+
+    def _build_bg(self, w, h):
+        pm = QPixmap(w, h)
+        pm.fill(QColor(0x14, 0x14, 0x1a))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        a = self.a
+        for x, k, beat_px in self._beat_xs:
+            if k % 4 == 0:
+                p.setPen(QPen(QColor(0xe0, 0x3c, 0x31, 210), 2))
+            elif beat_px > 9.0:
+                p.setPen(QPen(QColor(0xe0, 0x3c, 0x31, 70), 1))
+            else:
+                continue
+            p.drawLine(int(x), 0, int(x), h)
+        env = a.env
+        n = len(env)
+        p.setPen(QPen(QColor(0xe9, 0xe4, 0xd8, 205), 1))
+        for x in range(w):
+            i0 = int(n * x / w)
+            i1 = max(i0 + 1, int(n * (x + 1) / w))
+            v = max(env[i0:i1]) / self._env_max
+            hh = v * h * 0.45
+            p.drawLine(x, int(h / 2 - hh), x, int(h / 2 + hh))
+        p.end()
+        return pm
+
+    def resizeEvent(self, e):
+        self._bg = None
+        self._rebuild_beat_xs(self.a)
+        super().resizeEvent(e)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        env0 = getattr(self.a, "env", None) if self.a is not None else None
+        if env0 is None or len(env0) == 0:
+            p.fillRect(0, 0, w, h, QColor(0x14, 0x14, 0x1a))
+            p.setPen(QColor(0x6f, 0x6a, 0x60))
+            p.drawText(10, h // 2, "打开音频后显示波形")
+            return
+        key = (w, h, id(self.a))
+        if self._bg is None or self._bg_key != key:
+            self._bg = self._build_bg(w, h)
+            self._bg_key = key
+        p.drawPixmap(0, 0, self._bg)
+        a = self.a
+        x = self.t / a.duration * w
+        p.setPen(QPen(QColor(0xf2, 0xb7, 0x05), 2))
+        p.drawLine(int(x), 0, int(x), h)
+
+    def mousePressEvent(self, e):
+        if self.a and self.a.duration > 0:
+            self.seeked.emit(max(0.0, min(self.a.duration, e.position().x() / self.width() * self.a.duration)))
+
+
+class FrameWorker(QThread):
+    ready = Signal(int, object)
+
+    def __init__(self, project, frame):
+        super().__init__()
+        self.project = project
+        self.frame = frame
+
+    def run(self):
+        import subprocess, tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            subprocess.run(
+                [CORE, "render", "--project", self.project,
+                 "--frame", str(self.frame), "--png", tmp, "--scale", "2"],
+                capture_output=True, timeout=20,
+            )
+            img = QImage(tmp)
+            if not img.isNull():
+                self.ready.emit(self.frame, img.copy())
+        except Exception:
+            pass
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+class PreviewWidget(QWidget):
+    """预览由 Rust 核心渲染：常驻 serve 进程 + 原始像素直传，省掉"每帧起进程 + PNG 编解码"。"""
+
+    failed = Signal(str)  # 核心缺失/启动失败时，把原因交给主窗状态栏
+
+    def __init__(self):
+        super().__init__()
+        self.last_error = ""
+        self._fail_streak = 0
+        self._wd = QTimer(self)
+        self._wd.setSingleShot(True)
+        self._wd.timeout.connect(self._on_proc_timeout)
+        self.project = None
+        self.cache = OrderedDict()  # LRU，上限见 PREVIEW_CACHE
+        self.last_img = None
+        self.pending = None
+        self._proc = None
+        self._buf = b""
+        self._busy = None
+        self.setMinimumHeight(200)
+
+    # ---------- 常驻进程 ----------
+    def _start_proc(self):
+        self._stop_proc()
+        if not self.project:
+            return False
+        if not os.path.exists(CORE):
+            self.last_error = "找不到渲染核心：%s" % CORE
+            self.failed.emit(self.last_error)
+            self.update()
+            return False
+        try:
+            p = QProcess(self)
+            p.setProgram(CORE)
+            p.setArguments(["serve", "--project", self.project,
+                            "--render-scale", str(PREVIEW_SCALE)])
+            p.setProcessChannelMode(QProcess.SeparateChannels)
+            p.readyReadStandardOutput.connect(self._on_read)
+            p.errorOccurred.connect(self._on_proc_error)
+            p.finished.connect(self._on_proc_finished)
+            p.start()
+            if not p.waitForStarted(4000):
+                self.last_error = "预览核心启动失败（%s）" % CORE
+                self.failed.emit(self.last_error)
+                self.update()
+                return False
+            self._proc = p
+            self._buf = b""
+            self._wd.start(8000)
+            return True
+        except Exception:
+            return False
+
+    def _stop_proc(self):
+        try:
+            self._wd.stop()
+        except Exception:
+            pass
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            try:
+                proc.write(b"quit\n")
+                proc.waitForFinished(200)
+            except Exception:
+                pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            proc.deleteLater()
+        self._busy = None
+        self._buf = b""
+
+    def _on_proc_timeout(self):
+        self.last_error = "预览核心 8 秒无响应（%s）" % CORE
+        self.failed.emit(self.last_error)
+        self.pending = None
+        self._stop_proc()
+        self.update()
+
+    def _on_proc_error(self, _err):
+        self._stop_proc()
+        if self.pending is not None:
+            self._pump()
+
+    def _on_proc_finished(self, *_):
+        # 进程正常退出或被外部杀掉：清掉句柄，若有排队帧就重启；
+        # 连续多次起来就死说明核心不可用（被拦/版本不对），别无限重试
+        busy = self._busy
+        self._stop_proc()
+        if self.pending is None and busy is not None:
+            self.pending = busy  # 这一帧还没回来，进程就没了：重试/记失败
+        self._fail_streak = getattr(self, "_fail_streak", 0) + 1
+        if self._fail_streak >= 3:
+            self._fail_streak = 0
+            self.pending = None
+            self.last_error = "预览核心连续 3 次启动后立即退出（%s）" % CORE
+            self.failed.emit(self.last_error)
+            self.update()
+            return
+        if self.pending is not None:
+            self._pump()
+
+    # ---------- 对外 ----------
+    def set_project(self, project, start_t=0.0):
+        self._stop_proc()
+        self.project = project
+        self.cache.clear()
+        self.last_img = None
+        self.pending = None
+        self.request(start_t or 0.0)
+
+    def request(self, t):
+        if not self.project:
+            return
+        f = int(round(t * 30))
+        if f in self.cache:
+            self.last_img = self.cache[f]
+            self.cache.move_to_end(f)
+            self.pending = None
+            self.update()
+            return
+        self.pending = f
+        if self._busy is None:
+            self._pump()
+
+    def is_busy(self):
+        return self._busy is not None
+
+    # ---------- 内部 ----------
+    def _pump(self):
+        if self.pending is None:
+            return
+        f, self.pending = self.pending, None
+        if self._proc is None and not self._start_proc():
+            self._busy = None
+            return
+        self._busy = f
+        self._proc.write(("%d\n" % f).encode())
+
+    def _on_read(self):
+        if self._proc is None:
+            return
+        self._buf += bytes(self._proc.readAllStandardOutput())
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl < 0:
+                return
+            head = self._buf[:nl].decode("ascii", "ignore").split()
+            try:
+                w, h = int(head[0]), int(head[1])
+            except (IndexError, ValueError):
+                self._buf = self._buf[nl + 1:]
+                continue
+            need = w * h * 4
+            if len(self._buf) < nl + 1 + need:
+                return
+            data = self._buf[nl + 1: nl + 1 + need]
+            self._buf = self._buf[nl + 1 + need:]
+            img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+            self._fail_streak = 0
+            self.last_error = ""
+            self._wd.start(8000)
+            f, self._busy = self._busy, None
+            if f is not None:
+                self.cache[f] = QPixmap.fromImage(img)
+                while len(self.cache) > PREVIEW_CACHE:
+                    self.cache.popitem(last=False)
+                self.last_img = self.cache[f]
+                self.update()
+            if self.pending is not None:
+                self._pump()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.fillRect(0, 0, self.width(), self.height(), QColor(24, 24, 24))
+        if self.last_img is None:
+            p.setPen(QColor(150, 150, 150))
+            if self.last_error:
+                BS = chr(92)
+                msg = ("预览不可用" + BS + "n" + self.last_error + BS + "n" + BS + "n" +
+                       "可把 beatsync-core.exe 放到程序目录，或设环境变量 BEATSYNC_CORE")
+                p.drawText(self.rect(), Qt.AlignCenter, msg)
+            else:
+                p.drawText(self.rect(), Qt.AlignCenter, "渲染中…" if self.project else "打开音频后显示预览")
+            return
+        img = self.last_img
+        w, h = self.width(), self.height()
+        k = min(w / img.width(), h / img.height())
+        dw, dh = int(img.width() * k), int(img.height() * k)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.drawPixmap((w - dw) // 2, (h - dh) // 2, dw, dh, img)
+
+
+
+
+LAYER_ITEMS = [
+    ("labels", "四角小字"),
+    ("corners", "四角标 L"),
+    ("crosses", "四角十字"),
+    ("spectrum", "环形频谱"),
+    ("bg", "背景变体"),
+    ("shapes", "常驻几何"),
+    ("toss", "抛掷几何"),
+    ("rays", "小节放射线"),
+    ("grain", "颗粒噪点"),
+    ("lyrics", "歌词"),
+    ("zh", "中文翻译条"),
+    ("intro", "片头开场"),
+    ("endfade", "片尾压黑"),
+    ("hatch", "斜纹底纹"),
+    ("vignette", "暗角"),
+    ("scanlines", "扫描线"),
+    ("halftone_wash", "网点叠加"),
+    ("impact", "拍点冲击环"),
+    ("beatflash", "拍点闪白"),
+    ("sweep", "扫光"),
+    ("letterbox", "上下遮幅"),
+]
+
+LAYERS_DEFAULT = {k: True for k, _ in LAYER_ITEMS}
+LAYERS_DEFAULT["scanlines"] = False
+LAYERS_DEFAULT["halftone_wash"] = False
+LAYERS_DEFAULT["letterbox"] = False
+
+STYLE_ITEMS = [
+    ("bauhaus", "包豪斯"),
+    ("neon", "霓虹"),
+    ("acid", "酸性"),
+    ("mono", "黑白"),
+    ("tape", "磁带"),
+]
+# 可调数值参数：(分组, [(key, 名称, 最小, 最大, 步长, 小数位)])
+PARAM_ITEMS = [
+    ("四角 L", [
+        ("corner_len", "长度", 40, 240, 4, 0),
+        ("corner_thick", "粗细", 2, 30, 1, 0),
+        ("corner_pulse", "脉冲", 0, 2, 0.05, 2),
+    ]),
+    ("四角小字", [
+        ("label_size", "字号", 12, 56, 1, 0),
+        ("label_inset", "内缩", 40, 260, 4, 0),
+    ]),
+    ("环形频谱", [
+        ("spec_radius", "半径", 120, 420, 4, 0),
+        ("spec_len", "条长", 20, 320, 4, 0),
+        ("spec_width", "条宽×", 0.4, 3.0, 0.1, 2),
+        ("spec_alpha", "透明度×", 0, 2, 0.05, 2),
+    ]),
+    ("歌词 / 中文条", [
+        ("lyric_scale", "歌词缩放", 0.6, 1.8, 0.05, 2),
+        ("lyric_hold", "单句最多显示(s)", 0.5, 20, 0.5, 1),
+    ]),
+    ("常驻几何 / 抛掷", [
+        ("shape_scale", "几何缩放×", 0.2, 1.6, 0.05, 2),
+        ("toss_size", "抛掷大小×", 0.4, 3.0, 0.1, 2),
+        ("toss_adaptive", "跟随鼓点密度", 0, 1, 1, 0),
+    ]),
+    ("放射线 / 颗粒", [
+        ("ray_count", "射线数量", 8, 180, 4, 0),
+        ("ray_alpha", "射线透明度×", 0, 2, 0.05, 2),
+        ("grain_strength", "颗粒强度", 0, 3, 0.1, 2),
+    ]),
+    ("斜纹底纹", [
+        ("hatch_gap", "间距", 8, 120, 2, 0),
+        ("hatch_alpha", "透明度", 0, 0.3, 0.005, 3),
+    ]),
+    ("暗角", [
+        ("vignette_strength", "强度", 0, 0.10, 0.005, 3),
+        ("vignette_depth", "深度", 60, 600, 20, 0),
+    ]),
+    ("扫描线", [
+        ("scan_gap", "间距", 2, 12, 1, 0),
+        ("scan_alpha", "透明度", 0, 0.30, 0.005, 3),
+    ]),
+    ("网点叠加", [
+        ("wash_gap", "间距", 10, 80, 2, 0),
+        ("wash_alpha", "透明度", 0, 0.5, 0.01, 2),
+    ]),
+    ("拍点冲击环", [
+        ("impact_radius", "最大半径", 200, 1600, 40, 0),
+        ("impact_strength", "强度", 0, 1.0, 0.05, 2),
+    ]),
+    ("拍点闪白", [
+        ("beatflash_strength", "强度", 0, 0.5, 0.01, 2),
+    ]),
+    ("扫光", [
+        ("sweep_width", "带宽×", 0.05, 0.6, 0.02, 2),
+        ("sweep_alpha", "透明度", 0, 0.3, 0.005, 3),
+    ]),
+    ("上下遮幅", [
+        ("letterbox_h", "高度×", 0, 0.15, 0.005, 3),
+    ]),
+]
+
+# 每个图层各自的可调参数（左侧点哪个图层，右侧就只显示它自己的）
+_PARAM_BY_KEY = {}
+for _g, _items in PARAM_ITEMS:
+    for _k, _n, _lo, _hi, _st, _dc in _items:
+        _PARAM_BY_KEY[_k] = (_n, _lo, _hi, _st, _dc)
+
+
+def _pp(*keys):
+    return [(k,) + _PARAM_BY_KEY[k] for k in keys]
+
+
+LAYER_PARAMS = {
+    "labels": _pp("label_size", "label_inset"),
+    "corners": _pp("corner_len", "corner_thick", "corner_pulse"),
+    "crosses": [],
+    "spectrum": _pp("spec_radius", "spec_len", "spec_width", "spec_alpha"),
+    "bg": [],
+    "shapes": _pp("shape_scale"),
+    "toss": _pp("toss_size", "toss_adaptive"),
+    "rays": _pp("ray_count", "ray_alpha"),
+    "grain": _pp("grain_strength"),
+    "lyrics": _pp("lyric_scale", "lyric_hold"),
+    "zh": _pp("lyric_scale", "lyric_hold"),
+    "intro": [],
+    "endfade": [],
+    "hatch": _pp("hatch_gap", "hatch_alpha"),
+    "vignette": _pp("vignette_strength", "vignette_depth"),
+    "scanlines": _pp("scan_gap", "scan_alpha"),
+    "halftone_wash": _pp("wash_gap", "wash_alpha"),
+    "impact": _pp("impact_radius", "impact_strength"),
+    "beatflash": _pp("beatflash_strength"),
+    "sweep": _pp("sweep_width", "sweep_alpha"),
+    "letterbox": _pp("letterbox_h"),
+}
+
+_STATE_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "beatsync")
+try:
+    os.makedirs(_STATE_DIR, exist_ok=True)
+except OSError:
+    _STATE_DIR = tempfile.gettempdir()
+UI_STATE = os.path.join(_STATE_DIR, "ui-state.json")
+
+
+class LayersDialog(QDialog):
+    """画面图层：左侧列表开关+选中，右侧只显示所选图层的参数。"""
+
+    changed = Signal(str, bool)
+    param_changed = Signal(str, float)
+    bulk_changed = Signal(dict)
+
+    def __init__(self, layers: dict, params: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("画面图层与参数")
+        self.setModal(False)
+        self.resize(760, 620)
+        self.params = params
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(10)
+
+        tip = QLabel("勾选框控制该图层是否出现；点一下左边的图层，右边只显示它自己的参数。改动会立刻刷新预览，导出同样生效。")
+        tip.setObjectName("Caption")
+        tip.setWordWrap(True)
+        outer.addWidget(tip)
+
+        body = QHBoxLayout()
+        body.setSpacing(18)
+
+        # 左：图层列表（勾选 = 显示，选中 = 看参数）
+        left = QVBoxLayout()
+        left.setSpacing(8)
+        cap_l = QLabel("图层")
+        cap_l.setObjectName("SectionTitle")
+        left.addWidget(cap_l)
+        self.list = QListWidget()
+        self.list.setObjectName("LayerList")
+        self.list.setFixedWidth(220)
+        for key, name in LAYER_ITEMS:
+            it = QListWidgetItem(name)
+            it.setData(Qt.UserRole, key)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if layers.get(key, True) else Qt.Unchecked)
+            self.list.addItem(it)
+        self.list.itemChanged.connect(self._on_item_changed)
+        self.list.currentItemChanged.connect(lambda *_: self._rebuild_params())
+        left.addWidget(self.list, 1)
+        body.addLayout(left, 0)
+
+        # 右：所选图层的参数
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        self.cap_r = QLabel("参数")
+        self.cap_r.setObjectName("SectionTitle")
+        right.addWidget(self.cap_r)
+        rscroll = QScrollArea()
+        rscroll.setWidgetResizable(True)
+        rscroll.setFrameShape(QFrame.NoFrame)
+        self.rw = QWidget()
+        self.rv = QVBoxLayout(self.rw)
+        self.rv.setContentsMargins(0, 0, 6, 0)
+        self.rv.setSpacing(6)
+        rscroll.setWidget(self.rw)
+        right.addWidget(rscroll, 1)
+        body.addLayout(right, 1)
+        outer.addLayout(body)
+
+        row2 = QHBoxLayout()
+        b_all = QPushButton("全开")
+        b_all.clicked.connect(lambda: self._set_all(True))
+        b_none = QPushButton("全关")
+        b_none.clicked.connect(lambda: self._set_all(False))
+        row2.addWidget(b_all)
+        row2.addWidget(b_none)
+        row2.addStretch(1)
+        b_close = QPushButton("关闭")
+        b_close.setObjectName("Primary")
+        b_close.clicked.connect(self.close)
+        row2.addWidget(b_close)
+        outer.addLayout(row2)
+
+        self.list.setCurrentRow(0)
+
+    # ---------- 左侧勾选 ----------
+    def _on_item_changed(self, item):
+        key = item.data(Qt.UserRole)
+        self.changed.emit(key, item.checkState() == Qt.Checked)
+        if item is self.list.currentItem():
+            self._rebuild_params()
+
+    def _set_all(self, v):
+        self.list.blockSignals(True)
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(Qt.Checked if v else Qt.Unchecked)
+        self.list.blockSignals(False)
+        self.bulk_changed.emit({key: v for key, _ in LAYER_ITEMS})
+        self._rebuild_params()
+
+    # ---------- 右侧参数 ----------
+    def _clear_params(self):
+        while self.rv.count():
+            it = self.rv.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+            else:
+                lay = it.layout()
+                if lay is not None:
+                    while lay.count():
+                        sub = lay.takeAt(0)
+                        sw = sub.widget()
+                        if sw is not None:
+                            sw.deleteLater()
+
+    def _rebuild_params(self):
+        self._clear_params()
+        item = self.list.currentItem()
+        if item is None:
+            return
+        key = item.data(Qt.UserRole)
+        name = item.text()
+        enabled = item.checkState() == Qt.Checked
+        self.cap_r.setText("参数 · " + name)
+        self.rv.addWidget(self._hint(
+            "图层已关闭，打开后才能看到效果。" if not enabled else "勾掉左边即从渲染里移除。"))
+        specs = LAYER_PARAMS.get(key, [])
+        if not specs:
+            self.rv.addWidget(self._hint(
+                "这个图层没有可调参数，只有开关。"))
+            self.rv.addStretch(1)
+            return
+
+        form = QFormLayout()
+        form.setContentsMargins(0, 6, 0, 0)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(8)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        for pk, pname, lo, hi, step, dec in specs:
+            box = QDoubleSpinBox()
+            box.setRange(float(lo), float(hi))
+            box.setSingleStep(float(step))
+            box.setDecimals(int(dec))
+            box.setFixedWidth(110)
+            box.setValue(float(self.params.get(pk, lo)))
+            box.valueChanged.connect(lambda v, k=pk: self.param_changed.emit(k, float(v)))
+            form.addRow(pname, box)
+        self.rv.addLayout(form)
+        self.rv.addStretch(1)
+
+    @staticmethod
+    def _hint(text):
+        lab = QLabel(text)
+        lab.setObjectName("Caption")
+        lab.setWordWrap(True)
+        return lab
+
+
+class BeatDialog(QDialog):
+    """换歌时 BPM 可能是半速/倍速档，相位也可能被反拍带偏：这里手动校正。"""
+
+    def __init__(self, bpm, scale, nudge, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("节拍校正")
+        self.resize(440, 250)
+        self.bpm = float(bpm)
+        self.scale = float(scale or 1.0)
+        self.nudge = float(nudge or 0.0)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("BPM 倍速"))
+        self.cb = QComboBox()
+        for label, val in (("×0.5（拍距变两倍）", 0.5), ("×1（原速）", 1.0), ("×2（拍距减半）", 2.0)):
+            self.cb.addItem(label, val)
+        idx = {0.5: 0, 1.0: 1, 2.0: 2}.get(round(self.scale, 3), 1)
+        self.cb.setCurrentIndex(idx)
+        self.cb.currentIndexChanged.connect(self._sync)
+        row.addWidget(self.cb, 1)
+        root.addLayout(row)
+
+        self.lbl = QLabel("")
+        self.lbl.setObjectName("Status")
+        root.addWidget(self.lbl)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("相位微调"))
+        self.sp = QDoubleSpinBox()
+        self.sp.setRange(-0.5, 0.5)
+        self.sp.setSingleStep(0.005)
+        self.sp.setDecimals(3)
+        self.sp.setValue(self.nudge)
+        self.sp.setSuffix(" s")
+        self.sp.valueChanged.connect(self._sync)
+        row2.addWidget(self.sp, 1)
+        root.addLayout(row2)
+
+        hint = QLabel("倍速影响拍网格与歌词落点；相位是整体平移。改完点应用，预览会立刻刷新。")
+        hint.setWordWrap(True)
+        hint.setObjectName("Status")
+        root.addWidget(hint)
+        root.addStretch(1)
+
+        row3 = QHBoxLayout()
+        row3.addStretch(1)
+        b_cancel = QPushButton("取消")
+        b_cancel.clicked.connect(self.reject)
+        b_ok = QPushButton("应用")
+        b_ok.setObjectName("Primary")
+        b_ok.clicked.connect(self._apply)
+        row3.addWidget(b_cancel)
+        row3.addWidget(b_ok)
+        root.addLayout(row3)
+        self._sync()
+
+    def _sync(self):
+        self.lbl.setText("实际 BPM ≈ %.2f · 相位 %+.3fs" % (self.bpm * self.cb.currentData(), self.sp.value()))
+
+    def _apply(self):
+        self.scale = float(self.cb.currentData())
+        self.nudge = float(self.sp.value())
+        self.accept()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("beatsync · v%s（PySide6 + Rust 渲染核心）" % APP_VERSION)
+        self.resize(1180, 860)
+        self.audio_path = DEFAULT_AUDIO
+        self.analysis = None
+        self.analyze_thread = None
+        self.export_thread = None
+        self.playing = False
+        self.layers = dict(LAYERS_DEFAULT)
+        self.style = "bauhaus"
+        self.auto_netease = True
+        self._net_worker = None
+        self._net_pending = False
+        self._fetch_worker = None
+        self._auto_flags = (False, False)  # 当前歌的 (内置歌词, 已有 sidecar)
+        self.lyrics = None
+        self.lyrics_path = None
+        self._lyrics_audio = None
+        self.params = dict(pb.PARAMS_DEFAULT)
+        self.project_path = None
+        self.bpm_scale = 1.0
+        self.phase_nudge = 0.0
+        self._pending_state = None
+        self._export_queue = []
+        self._export_job = None
+        self._last_out = ""
+        self._param_timer = QTimer(self)
+        self._param_timer.setSingleShot(True)
+        self._param_timer.setInterval(160)
+        self._param_timer.timeout.connect(self._write_preview)
+        self._proj = None
+        self._load_ui_state()
+
+        self.setStyleSheet(STYLE)
+        for key, fn in (("Ctrl+O", self.open_project), ("Ctrl+S", self.save_project),
+                        ("Ctrl+Shift+S", self.save_project_as)):
+            QShortcut(QKeySequence(key), self, activated=fn)
+        root = QWidget()
+        self.setCentralWidget(root)
+        v = QVBoxLayout(root)
+        v.setContentsMargins(20, 16, 20, 14)
+        v.setSpacing(12)
+
+        # ---- 顶栏：标题 / 文件名 / 操作 ----
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        title = QLabel("beatsync")
+        title.setObjectName("Title")
+        head.addWidget(title)
+        badge = QLabel("v%s" % APP_VERSION)
+        badge.setObjectName("Badge")
+        head.addWidget(badge)
+        head.addSpacing(10)
+        self.lbl_path = QLabel(os.path.basename(self.audio_path))
+        self.lbl_path.setObjectName("Path")
+        self.lbl_path.setMinimumWidth(0)
+        self.lbl_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        head.addWidget(self.lbl_path, 1)
+        self.btn_open = QPushButton("打开音频")
+        self.btn_open.clicked.connect(self.open_audio)
+        head.addWidget(self.btn_open)
+        self.btn_project = QPushButton("工程")
+        self.btn_project.setToolTip("打开 / 保存 .bsproj 工程（Ctrl+O / Ctrl+S）")
+        pmenu = QMenu(self.btn_project)
+        pmenu.addAction("打开工程…\tCtrl+O", self.open_project)
+        pmenu.addAction("保存工程\tCtrl+S", self.save_project)
+        pmenu.addAction("工程另存为…\tCtrl+Shift+S", self.save_project_as)
+        pmenu.addSeparator()
+        pmenu.addAction("选择 ffmpeg…", self.choose_ffmpeg)
+        self.btn_project.setMenu(pmenu)
+        head.addWidget(self.btn_project)
+        self.btn_lyrics = QPushButton("歌词")
+        self.btn_lyrics.setToolTip("导入 .lrc / 纯文本歌词，自动按时间戳铺到画面上")
+        lmenu = QMenu(self.btn_lyrics)
+        act_import = lmenu.addAction("导入歌词文件…")
+        act_import.triggered.connect(self.open_lyrics_file)
+        act_builtin = lmenu.addAction("使用内置歌词")
+        act_builtin.triggered.connect(self.use_builtin_lyrics)
+        lmenu.addSeparator()
+        act_net = lmenu.addAction("从网易云获取歌词…")
+        act_net.triggered.connect(self.open_netease_dialog)
+        self.act_auto_net = lmenu.addAction("自动从网易云匹配歌词")
+        self.act_auto_net.setCheckable(True)
+        self.act_auto_net.setChecked(self.auto_netease)
+        self.act_auto_net.toggled.connect(self._set_auto_netease)
+        self.btn_lyrics.setMenu(lmenu)
+        head.addWidget(self.btn_lyrics)
+        self.btn_layers = QPushButton("图层")
+        self.btn_layers.clicked.connect(self.open_layers)
+        head.addWidget(self.btn_layers)
+        self.cmb_style = QComboBox()
+        for _key, _label in STYLE_ITEMS:
+            self.cmb_style.addItem("风格：" + _label, _key)
+        _keys = [k for k, _ in STYLE_ITEMS]
+        self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
+        self.cmb_style.currentIndexChanged.connect(self._on_style_changed)
+        head.addWidget(self.cmb_style)
+        self.btn_export = QPushButton("导出视频")
+        self.btn_export.setObjectName("Primary")
+        self.btn_export.clicked.connect(self.export_video)
+        head.addWidget(self.btn_export)
+        v.addLayout(head)
+
+        # ---- 元信息 chips ----
+        meta = QHBoxLayout()
+        meta.setSpacing(8)
+        self.chip_bpm = self._chip("BPM —")
+        self.chip_phase = self._chip("相位 —")
+        self.chip_dur = self._chip("时长 —")
+        self.chip_frames = self._chip("帧数 —")
+        for c in (self.chip_bpm, self.chip_phase, self.chip_dur, self.chip_frames):
+            meta.addWidget(c)
+        self.btn_beat = QPushButton("节拍…")
+        self.btn_beat.setToolTip("BPM 倍速校正 / 相位微调（换歌时 BPM 可能是半速或倍速档）")
+        self.btn_beat.clicked.connect(self.open_beat_dialog)
+        meta.addWidget(self.btn_beat)
+        meta.addStretch(1)
+        v.addLayout(meta)
+
+        # ---- 波形卡 ----
+        wave_card = QFrame()
+        wave_card.setObjectName("Card")
+        wl = QVBoxLayout(wave_card)
+        wl.setContentsMargins(12, 10, 12, 10)
+        wl.setSpacing(6)
+        wcap = QLabel("波形 · 拍网格")
+        wcap.setObjectName("Caption")
+        wl.addWidget(wcap)
+        self.wave = WaveWidget()
+        self.wave.setFixedHeight(96)
+        self.wave.seeked.connect(self.seek)
+        wl.addWidget(self.wave)
+        v.addWidget(wave_card)
+
+        # ---- 预览卡 ----
+        prev_card = QFrame()
+        prev_card.setObjectName("Card")
+        pl = QVBoxLayout(prev_card)
+        pl.setContentsMargins(12, 10, 12, 12)
+        pl.setSpacing(6)
+        prow = QHBoxLayout()
+        pcap = QLabel("预览 · Rust 核心直出")
+        pcap.setObjectName("Caption")
+        prow.addWidget(pcap)
+        prow.addStretch(1)
+        self.lbl_beat = QLabel("")
+        self.lbl_beat.setObjectName("Caption")
+        prow.addWidget(self.lbl_beat)
+        pl.addLayout(prow)
+        self.preview = PreviewWidget()
+        self.preview.failed.connect(lambda msg: self.lbl_status.setText("预览不可用：" + msg))
+        self.preview.setMinimumHeight(320)
+        pl.addWidget(self.preview, 1)
+        v.addWidget(prev_card, 1)
+
+        # ---- 走带 ----
+        trans = QHBoxLayout()
+        trans.setSpacing(10)
+        self.btn_play = QPushButton("▶")
+        self.btn_play.setObjectName("Play")
+        self.btn_play.setFixedSize(54, 44)
+        self.btn_play.clicked.connect(self.toggle_play)
+        trans.addWidget(self.btn_play)
+        self.btn_prev = QPushButton("‹ 拍")
+        self.btn_prev.setFixedHeight(44)
+        self.btn_prev.clicked.connect(lambda: self.jump(-1))
+        trans.addWidget(self.btn_prev)
+        self.btn_next = QPushButton("拍 ›")
+        self.btn_next.setFixedHeight(44)
+        self.btn_next.clicked.connect(lambda: self.jump(1))
+        trans.addWidget(self.btn_next)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(0, 1000)
+        self.slider.sliderMoved.connect(self.slider_seek)
+        trans.addWidget(self.slider, 1)
+        self.lbl_time = QLabel("0.000 s")
+        self.lbl_time.setObjectName("Time")
+        self.lbl_time.setMinimumWidth(140)
+        self.lbl_time.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        trans.addWidget(self.lbl_time)
+        v.addLayout(trans)
+
+        # ---- 进度 / 状态 ----
+        self.progress = QProgressBar()
+        self.progress.setVisible(False)
+        self.progress.setFixedHeight(8)
+        v.addWidget(self.progress)
+        self.lbl_status = QLabel("")
+        self.lbl_status.setObjectName("Status")
+        self.lbl_status.setFixedHeight(16)
+        v.addWidget(self.lbl_status)
+
+        self.player = QMediaPlayer()
+        self.audio_out = QAudioOutput()
+        self.player.setAudioOutput(self.audio_out)
+        self.player.positionChanged.connect(self.on_player_pos)
+        self.player.durationChanged.connect(lambda d: None)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(33)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start()
+
+        if self.audio_path:
+            self.load_audio(self.audio_path)
+        else:
+            self.lbl_status.setText("打开音频开始 · 空格播放 · ←/→ 跳拍")
+
+    def _chip(self, text):
+        lab = QLabel(text)
+        lab.setObjectName("Chip")
+        return lab
+
+
+    # ---------- 图层开关 ----------
+    @staticmethod
+    def _coerce_style(raw):
+        keys = [k for k, _ in STYLE_ITEMS]
+        return raw if raw in keys else "bauhaus"
+
+    def _load_ui_state(self):
+        try:
+            with open(UI_STATE, "r", encoding="utf-8") as f:
+                st = json.load(f)
+            for k in LAYERS_DEFAULT:
+                if k in st.get("layers", {}):
+                    self.layers[k] = bool(st["layers"][k])
+            self.bpm_scale = float(st.get("bpm_scale") or 1.0)
+            self.phase_nudge = float(st.get("phase_nudge") or 0.0)
+            self.style = self._coerce_style(st.get("style"))
+            self.auto_netease = bool(st.get("auto_netease", True))
+            fp = st.get("ffmpeg")
+            if isinstance(fp, str) and os.path.exists(fp):
+                globals()["FFMPEG"] = fp
+            lp = st.get("lyrics_path")
+            if isinstance(lp, str) and lp:
+                self.lyrics_path = lp
+            for k in pb.PARAMS_DEFAULT:
+                if k in st.get("params", {}):
+                    try:
+                        self.params[k] = float(st["params"][k])
+                    except (TypeError, ValueError):
+                        pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save_ui_state(self):
+        try:
+            with open(UI_STATE, "w", encoding="utf-8") as f:
+                json.dump({"layers": self.layers, "params": self.params,
+                           "lyrics_path": self.lyrics_path,
+                           "bpm_scale": self.bpm_scale, "phase_nudge": self.phase_nudge,
+                           "style": self.style, "auto_netease": self.auto_netease,
+                           "ffmpeg": FFMPEG},
+                          f, ensure_ascii=False, indent=1)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_param_changed(self, key, value):
+        if abs(float(self.params.get(key, value)) - value) < 1e-9:
+            return
+        self.params[key] = value
+        self._save_ui_state()
+        self.lbl_status.setText("参数已更新：" + key + " = %g" % value)
+        self._param_timer.start()
+
+    def _write_preview(self):
+        if self._proj is None:
+            return
+        self._proj["layers"] = {**LAYERS_DEFAULT, **self.layers}
+        self._proj["params"] = {**pb.PARAMS_DEFAULT, **self.params}
+        try:
+            path = pb.write(self._proj, PREVIEW_JSON)
+        except RuntimeError as e:
+            self.lbl_status.setText(str(e)[:140])
+            return
+        self.preview.set_project(path, self._last_t)
+        if self.analysis and self.playing:
+            self.preview.request(self.player.position() / 1000.0)
+        elif self.analysis:
+            self.preview.request(self._last_t)
+
+    # ---------- 歌词 ----------
+    def _parse_lyrics(self, path):
+        dur = self.analysis.duration if self.analysis else None
+        try:
+            return lio.parse_lyrics(path, duration=dur)
+        except Exception as e:  # noqa: BLE001
+            self.lbl_status.setText("歌词解析失败: %s" % e)
+            return None
+
+    def open_lyrics_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择歌词文件", os.path.dirname(self.lyrics_path or self.audio_path),
+            "歌词 (*.lrc *.txt);;所有文件 (*)")
+        if not path:
+            return
+        got = self._parse_lyrics(path)
+        if got is None:
+            return
+        if not got:
+            self.lbl_status.setText("这个文件里没解析出歌词")
+            return
+        self.lyrics = got
+        self.lyrics_path = path
+        self._lyrics_audio = self.audio_path
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText("已载入 %d 句歌词 · %s" % (len(got), os.path.basename(path)))
+
+    def use_builtin_lyrics(self):
+        self.lyrics = None
+        self.lyrics_path = None
+        self._lyrics_audio = None
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText("已切回内置歌词")
+
+    # ---------- 网易云歌词 ----------
+    def _set_auto_netease(self, on):
+        self.auto_netease = bool(on)
+        self._save_ui_state()
+        self.lbl_status.setText("自动从网易云匹配歌词：" + ("开" if on else "关"))
+
+    def _apply_lyrics_rows(self, rows, source):
+        rows = [r for r in rows if r.get("en")]
+        if not rows:
+            self.lbl_status.setText("这条歌词是空的，忽略")
+            return False
+        self.lyrics = rows
+        self.lyrics_path = None
+        self._lyrics_audio = self.audio_path
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText("歌词来自%s：%d 句" % (source, len(rows)))
+        return True
+
+    def open_netease_dialog(self):
+        title, artist = pb.split_title(self.audio_path or "")
+        query = f"{title} {artist}".strip() or title
+        dlg = NeteaseDialog(self, query)
+        if not dlg.exec() or not dlg.chosen:
+            return
+        row = dlg.chosen
+        dur = self.analysis.duration if self.analysis else None
+        self.lbl_status.setText("正在取歌词…")
+        req_audio = self.audio_path
+        self._fetch_worker = NeteaseFetchWorker(row["id"], dur)
+        _NET_THREADS.append(self._fetch_worker)
+
+        def on_rows(rows, err):
+            _NET_THREADS.remove(self._fetch_worker) if self._fetch_worker in _NET_THREADS else None
+            if self.audio_path != req_audio:
+                return  # 用户已经换歌，别把这首的歌词贴到新歌上
+            if err:
+                self.lbl_status.setText("取歌词失败：%s" % err)
+                return
+            if not rows:
+                self.lbl_status.setText("这首歌在网易云没有歌词（可能是纯音乐/无版权）")
+                return
+            self._apply_lyrics_rows(rows, "网易云（%s — %s）" % (row["name"], row["artists"]))
+
+        self._fetch_worker.result.connect(on_rows)
+        self._fetch_worker.start()
+
+    def _auto_netease_if_needed(self, is_builtin, side_loaded):
+        self._auto_flags = (bool(is_builtin), bool(side_loaded))
+        if not (self.auto_netease and self.analysis and self.audio_path):
+            return
+        if is_builtin or side_loaded or self.lyrics:
+            return
+        if self._net_worker is not None and self._net_worker.isRunning():
+            # 上一首还在搜：等它回来再给当前这首补搜一次（见 _on_netease_found）
+            self._net_pending = True
+            return
+        title, artist = pb.split_title(self.audio_path)
+        if not title:
+            return
+        self.lbl_status.setText("正在网易云找歌词…")
+        self._net_worker = NeteaseWorker(title, artist, self.analysis.duration,
+                                         self.audio_path, None)
+        _NET_THREADS.append(self._net_worker)
+        self._net_worker.found.connect(self._on_netease_found)
+        self._net_worker.finished.connect(
+            lambda: _NET_THREADS.remove(self._net_worker)
+            if self._net_worker in _NET_THREADS else None)
+        self._net_worker.start()
+
+    def _on_netease_found(self, rows, meta, audio_path):
+        self._net_pending = False
+        if audio_path != self.audio_path:
+            # 结果属于上一首：如果当前这首也没歌词，补搜一次
+            if self.auto_netease and self.analysis and not self.lyrics:
+                self._auto_netease_if_needed(*self._auto_flags)
+            return
+        if rows and not self.lyrics:
+            src = "网易云（%s — %s）" % (meta.get("name", "?"), meta.get("artists", "?"))
+            self._apply_lyrics_rows(rows, src)
+        elif not rows and not self.lyrics:
+            flags = self._auto_flags
+            self.lbl_status.setText(
+                "这首歌没有可用歌词（纯音乐/网易云未收录）" if not flags[0]
+                else "网易云没找到匹配歌词，继续用内置歌词")
+
+    def _rebuild_project(self):
+        if not self.analysis:
+            return
+        try:
+            a = self.analysis
+            self._proj = pb.build(self.audio_path, a, os.path.abspath("preview-out.mp4"),
+                                  layers=self.layers, params=self.params, lyrics=self.lyrics,
+                                  bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
+                                  phase=a.phase + getattr(self, "phase_nudge", 0.0),
+                                  style=self.style)
+            self._write_preview()
+        except Exception as e:  # noqa: BLE001
+            self.lbl_status.setText("工程生成失败: %s" % e)
+
+    def _on_style_changed(self, idx):
+        key = self.cmb_style.itemData(idx)
+        if not key or key == self.style:
+            return
+        self.style = key
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText("风格已切换：" + self.cmb_style.currentText())
+
+    def open_layers(self):
+        old = getattr(self, "_layers_dlg", None)
+        if old is not None and old.isVisible():
+            old.raise_()
+            old.activateWindow()
+            return
+        dlg = LayersDialog(self.layers, self.params, self)
+        dlg.changed.connect(self._on_layer_changed)
+        dlg.param_changed.connect(self._on_param_changed)
+        dlg.bulk_changed.connect(self._on_layers_bulk)
+        dlg.show()
+        self._layers_dlg = dlg
+
+    def _on_layers_bulk(self, values):
+        changed = {k: v for k, v in values.items() if self.layers.get(k) != v}
+        if not changed:
+            return
+        self.layers.update(changed)
+        self._save_ui_state()
+        self._write_preview()
+        self.lbl_status.setText("图层已批量更新：" + ("全开" if all(values.values()) else "全关")
+                                if len(values) > 1 else "图层已更新")
+
+    def _on_layer_changed(self, key, value):
+        if self.layers.get(key) == value:
+            return
+        self.layers[key] = value
+        self._save_ui_state()
+        self._write_preview()
+        self.lbl_status.setText("图层已更新：" + ("开" if value else "关") + " · " + dict(LAYER_ITEMS)[key])
+
+    # ---------- 工程文件（v1.0） ----------
+    def _project_state(self):
+        return {
+            "audio": os.path.abspath(self.audio_path) if self.audio_path else "",
+            "out": self._last_out,
+            "layers": dict(self.layers),
+            "params": dict(self.params),
+            "lyrics": self.lyrics,
+            "lyrics_path": self.lyrics_path,
+            "bpm_scale": self.bpm_scale,
+            "phase_nudge": self.phase_nudge,
+            "style": self.style,
+            "slice_start": 0.0,
+            "slice_end": None,
+        }
+
+    def _apply_project_state(self, st):
+        self.layers = {**LAYERS_DEFAULT, **(st.get("layers") or {})}
+        self.params = {**pb.PARAMS_DEFAULT, **(st.get("params") or {})}
+        self.bpm_scale = float(st.get("bpm_scale") or 1.0)
+        self.phase_nudge = float(st.get("phase_nudge") or 0.0)
+        self.style = self._coerce_style(st.get("style"))
+        if hasattr(self, "cmb_style"):
+            _keys = [k for k, _ in STYLE_ITEMS]
+            self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
+        self.lyrics = st.get("lyrics")
+        self.lyrics_path = st.get("lyrics_path")
+        self._lyrics_audio = self.audio_path if self.lyrics is not None else None
+        self._last_out = st.get("out") or ""
+        self._save_ui_state()
+        self._update_title()
+        self._rebuild_project()
+
+    def _apply_pending_project(self):
+        st = self._pending_state
+        if not st:
+            return
+        self._pending_state = None
+        self._apply_project_state(st)
+        self.lbl_status.setText("工程已载入 · %s" % os.path.basename(self.project_path or ""))
+
+    def open_project(self):
+        start = (os.path.dirname(self.project_path) if self.project_path
+                 else os.path.dirname(self.audio_path) if self.audio_path else "")
+        path, _ = QFileDialog.getOpenFileName(self, "打开工程", start,
+                                              "beatsync 工程 (*.bsproj);;所有文件 (*)")
+        if not path:
+            return
+        try:
+            st = pio.load(path)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "打不开工程", str(e))
+            return
+        self.project_path = os.path.abspath(path)
+        audio = st.get("audio") or self.audio_path
+        if audio and os.path.abspath(audio) != os.path.abspath(self.audio_path or ""):
+            self._pending_state = st
+            self.load_audio(audio)
+            self.lbl_status.setText("工程已打开，正在分析音频…")
+            return
+        self._apply_project_state(st)
+        self.lbl_status.setText("工程已载入 · " + os.path.basename(self.project_path))
+
+    def save_project(self):
+        if not self.analysis:
+            QMessageBox.warning(self, "还没分析完", "等分析完成再保存工程")
+            return
+        if not self.project_path:
+            return self.save_project_as()
+        self._save_project_to(self.project_path)
+
+    def save_project_as(self):
+        if not self.analysis:
+            QMessageBox.warning(self, "还没分析完", "等分析完成再保存工程")
+            return
+        base = os.path.splitext(os.path.basename(self.audio_path or "beat"))[0]
+        start = self.project_path or os.path.join(os.path.dirname(self.audio_path or ""), base + pio.suffix())
+        path, _ = QFileDialog.getSaveFileName(self, "保存工程", start, "beatsync 工程 (*.bsproj)")
+        if path:
+            self._save_project_to(path)
+
+    def _save_project_to(self, path):
+        try:
+            pio.save(path, self._project_state())
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "保存失败", str(e))
+            return
+        self.project_path = os.path.abspath(path)
+        self._update_title()
+        self.lbl_status.setText("工程已保存 · " + self.project_path)
+
+    def _update_title(self):
+        name = os.path.basename(self.project_path) if self.project_path else "未命名工程"
+        self.setWindowTitle("beatsync · %s" % name)
+
+    def choose_ffmpeg(self):
+        global FFMPEG
+        cur = os.path.dirname(FFMPEG) if os.path.exists(FFMPEG) else ""
+        path, _ = QFileDialog.getOpenFileName(self, "选择 ffmpeg.exe", cur,
+                                              "ffmpeg (ffmpeg.exe);;所有文件 (*)")
+        if not path:
+            return
+        FFMPEG = os.path.abspath(path)
+        self._save_ui_state()
+        self.lbl_status.setText("ffmpeg 已设为 " + FFMPEG)
+
+    # ---------- 节拍校正 ----------
+    def open_beat_dialog(self):
+        if not self.analysis:
+            QMessageBox.warning(self, "还没分析完", "等分析完成再调 BPM")
+            return
+        dlg = BeatDialog(self.analysis.bpm, self.bpm_scale, self.phase_nudge, self)
+        if dlg.exec():
+            self.bpm_scale = dlg.scale
+            self.phase_nudge = dlg.nudge
+            self._save_ui_state()
+            self._rebuild_project()
+            self.lbl_status.setText("节拍已更新：BPM %.2f × %s，相位 %+.3fs"
+                                    % (self.analysis.bpm * self.bpm_scale, self.bpm_scale, self.phase_nudge))
+
+    # ---------- 音频/分析 ----------
+    def open_audio(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择音频", os.path.dirname(self.audio_path),
+                                              "音频 (*.flac *.mp3 *.wav *.m4a *.aac);;所有文件 (*)")
+        if path:
+            self.load_audio(path)
+
+    def load_audio(self, path):
+        self.audio_path = path
+        self._elide_path(path)
+        self.lbl_status.setText("分析中…")
+        self.preview.set_project(None) if False else None
+        self.player.setSource(QUrl.fromLocalFile(path))
+        self.analyze_thread = AnalyzeThread(path)
+        self.analyze_thread.done.connect(self.on_analysis)
+        self.analyze_thread.fail.connect(lambda e: self.lbl_status.setText("分析失败: " + e))
+        self.analyze_thread.start()
+
+    def _elide_path(self, path):
+        text = os.path.basename(path)
+        fm = self.lbl_path.fontMetrics()
+        avail = max(120, self.lbl_path.width() - 8)
+        self.lbl_path.setText(fm.elidedText(text, Qt.ElideMiddle, avail))
+
+    def on_analysis(self, a):
+        self.analysis = a
+        self._apply_pending_project()
+        self.chip_bpm.setText(f"BPM {a.bpm:.2f}")
+        self.chip_phase.setText(f"相位 {a.phase:.3f}s")
+        self.chip_dur.setText(f"时长 {a.duration:.1f}s")
+        self.wave.set_data(a, 0.0)
+        # 换了一首歌：上一首导入/抓取的歌词不能沿用
+        if self._lyrics_audio not in (None, self.audio_path):
+            self.lyrics = None
+            self.lyrics_path = None
+        side_loaded = False
+        side = os.path.splitext(self.audio_path)[0] + ".lrc" if self.audio_path else ""
+        # 内置这首有完整 26 句歌词；旁边同名 .lrc 若只有一半（旧文件/手打残稿），
+        # 不要让它顶掉内置版，否则会出现"整段没字"
+        is_builtin = "MONEY IN MY POCKET" in os.path.basename(self.audio_path or "").upper()
+        min_side = 20 if is_builtin else 0
+        if self.lyrics:
+            # 工程里已带歌词（如网易云导入），优先保留，别被同名 .lrc 顶掉
+            self._lyrics_audio = self.audio_path
+        elif self.lyrics_path and os.path.exists(self.lyrics_path):
+            got = self._parse_lyrics(self.lyrics_path)
+            if got and len(got) >= min_side:
+                self.lyrics = got
+                self._lyrics_audio = self.audio_path
+        elif side and os.path.exists(side):
+            # 音频旁边有同名 .lrc 就自动带上，省得每次手点导入
+            got = self._parse_lyrics(side)
+            if got and len(got) >= min_side:
+                self.lyrics = got
+                self._lyrics_audio = self.audio_path
+                side_loaded = True
+                self.lbl_status.setText(f"已自动载入同名字幕 {os.path.basename(side)}（{len(got)} 句）")
+        self._rebuild_project()
+        self.slider.setRange(0, 1000)
+        self.chip_frames.setText(f"帧数 {int(a.duration * 30) + 1}")
+        if "歌词" not in self.lbl_status.text():
+            self.lbl_status.setText("分析完成 · 空格播放 · ←/→ 跳拍 · 拖波形或进度条定位")
+        self._auto_netease_if_needed(is_builtin, side_loaded)
+
+    def toggle_play(self):
+        if not self.analysis:
+            return
+        if self.playing:
+            self.player.pause()
+            self.playing = False
+            self.btn_play.setText("▶")
+        else:
+            self.player.play()
+            self.playing = True
+            self.btn_play.setText("⏸")
+
+    def closeEvent(self, e):  # noqa: N802
+        try:
+            self.preview._stop_proc()
+        except Exception:
+            pass
+        for th in (getattr(self, "_net_worker", None), getattr(self, "_fetch_worker", None)):
+            try:
+                if th is not None and th.isRunning():
+                    th.wait(1200)
+            except Exception:  # noqa: BLE001
+                pass
+        super().closeEvent(e)
+
+    def seek(self, t):
+        t = max(0.0, min(self.analysis.duration if self.analysis else 0.0, t))
+        self._last_t = t
+        self.player.setPosition(int(t * 1000))
+        self.wave.set_data(self.analysis, t)
+        self.preview.request(t)
+        self.lbl_time.setText(f"{t:.3f} s")
+        if self.analysis and self.analysis.duration > 0:
+            self.slider.blockSignals(True)
+            self.slider.setValue(int(t / self.analysis.duration * 1000))
+            self.slider.blockSignals(False)
+
+    def slider_seek(self, v):
+        if self.analysis:
+            self.seek(v / 1000.0 * self.analysis.duration)
+
+    def jump(self, d):
+        if not self.analysis:
+            return
+        k = self.analysis.beat_at(self.current_time()) + d
+        self.seek(self.analysis.beat_time(k))
+
+    def current_time(self):
+        return self.player.position() / 1000.0 if self.playing else self._last_t
+
+    def tick(self):
+        if self.playing and self.analysis:
+            t = self.player.position() / 1000.0
+            self._last_t = t
+            self.wave.set_data(self.analysis, t)
+            self.preview.request(t)
+            self.lbl_time.setText(f"{t:6.2f}s · 第 {self.analysis.beat_at(t) + 1} 拍")
+            self.lbl_beat.setText(f"BAR {int(self.analysis.beat_at(t) // 4) + 1} · BEAT {int(self.analysis.beat_at(t) % 4) + 1}")
+            if self.analysis.duration > 0:
+                self.slider.blockSignals(True)
+                self.slider.setValue(int(t / self.analysis.duration * 1000))
+                self.slider.blockSignals(False)
+
+    _last_t = 0.0
+
+    def on_player_pos(self, ms):
+        self._last_t = ms / 1000.0
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Space:
+            self.toggle_play()
+        elif e.key() == Qt.Key_Left:
+            self.jump(-1)
+        elif e.key() == Qt.Key_Right:
+            self.jump(1)
+        else:
+            super().keyPressEvent(e)
+
+    # ---------- 导出 ----------
+    def export_video(self):
+        if not self.analysis:
+            QMessageBox.warning(self, "还没分析完", "等分析完成再导出")
+            return
+        if self.export_thread and self.export_thread.isRunning():
+            return
+        dlg = ExportDialog(self.analysis.duration, _default_export_path(), self.current_time(), self)
+        if not dlg.exec() or not dlg.jobs:
+            return
+        self._export_queue = list(dlg.jobs)
+        self.btn_export.setEnabled(False)
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 100)
+        self._start_next_export()
+
+    def _start_next_export(self):
+        if not self._export_queue:
+            self.progress.setVisible(False)
+            self.btn_export.setEnabled(True)
+            self.lbl_status.setText("导出队列全部完成")
+            return
+        job = self._export_queue.pop(0)
+        self._export_job = job
+        self._last_out = job.get("out", "")
+        left = len(self._export_queue)
+        self.lbl_status.setText(("导出中…（队列还剩 %d 个）" % left) if left else "导出中…")
+        th = ExportThread(self.audio_path, self.analysis, job["out"], layers=dict(self.layers),
+                          params=dict(self.params), lyrics=self.lyrics,
+                          start_sec=job.get("start"), end_sec=job.get("end"),
+                          style=self.style)
+        # 让核心拿到同一套 BPM 校正
+        th.bpm_scale = self.bpm_scale
+        th.phase_nudge = self.phase_nudge
+        self.export_thread = th
+        th.progress.connect(self.on_export_progress)
+        th.log.connect(lambda s: self.lbl_status.setText(s[:120]))
+        th.done.connect(self.on_export_done)
+        th.fail.connect(self.on_export_fail)
+        th.start()
+
+    def on_export_progress(self, f, total):
+        self.progress.setValue(int(f / max(1, total) * 100))
+
+    def on_export_done(self, path):
+        self.progress.setValue(100)
+        self.lbl_status.setText("导出完成: " + path)
+        if self._export_queue:
+            self._start_next_export()
+            return
+        self.progress.setVisible(False)
+        self.btn_export.setEnabled(True)
+        QMessageBox.information(self, "导出完成", path)
+
+    def on_export_fail(self, err):
+        self._export_queue = []
+        self.progress.setVisible(False)
+        self.btn_export.setEnabled(True)
+        self.lbl_status.setText("导出失败: " + err)
+        QMessageBox.critical(self, "导出失败", err)
+
+
+def _selfcheck_report():
+    import platform
+    lines = []
+    lines.append("beatsync 自检 %s" % APP_VERSION)
+    lines.append("python: %s (%s)" % (sys.version.split()[0], platform.platform()))
+    lines.append("frozen: %s" % getattr(sys, "frozen", False))
+    lines.append("exe: %s" % (sys.executable or ""))
+    lines.append("_MEIPASS: %s" % getattr(sys, "_MEIPASS", "-"))
+    lines.append("core: %s  exists=%s" % (CORE, os.path.exists(CORE)))
+    lines.append("ffmpeg: %s  exists=%s" % (FFMPEG, os.path.exists(FFMPEG) if FFMPEG else False))
+    lines.append("ui-state: %s" % UI_STATE)
+    for d in _runtime_dirs():
+        lines.append("runtime dir: %s" % d)
+    if os.path.exists(CORE):
+        try:
+            import subprocess
+            r = subprocess.run([CORE, "--version"], capture_output=True, text=True, timeout=10)
+            lines.append("core --version: rc=%s out=%s err=%s" % (r.returncode, (r.stdout or "").strip()[:120], (r.stderr or "").strip()[:120]))
+        except Exception as e:  # noqa: BLE001
+            lines.append("core --version: EXC %r" % (e,))
+    text = ("\n").join(lines)
+    out = os.path.join(os.path.dirname(os.path.abspath(sys.executable or __file__)), "beatsync-selfcheck.txt")
+    try:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+    except OSError:
+        out = os.path.join(tempfile.gettempdir(), "beatsync-selfcheck.txt")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+    return text, out
+
+
+def main():
+    if "--selfcheck" in sys.argv:
+        app = QApplication(sys.argv)
+        text, out = _selfcheck_report()
+        print(text)
+        print("written:", out)
+        QMessageBox.information(None, "beatsync 自检", text + "\n\n已写入：\n" + out)
+        return 0
+    app = QApplication(sys.argv)
+    args = [a for a in sys.argv[1:]]
+    shot = None
+    at = None
+    audio = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--shot" and i + 1 < len(args):
+            shot = args[i + 1]
+            i += 2
+        elif args[i] == "--at" and i + 1 < len(args):
+            at = float(args[i + 1])
+            i += 2
+        elif args[i] == "--audio" and i + 1 < len(args):
+            audio = args[i + 1]
+            i += 2
+        else:
+            i += 1
+    export = None
+    if "--export" in args:
+        k = args.index("--export")
+        if k + 1 < len(args):
+            export = args[k + 1]
+    if export:
+        # 无界面导出：给自动化/权限验证用，打印 EXPORT_OK/EXPORT_FAIL
+        import time as _t
+        target_audio = audio or DEFAULT_AUDIO
+        if not target_audio:
+            print("EXPORT_FAIL 缺少音频：请用 --audio 指定文件")
+            return 2
+        a = Analysis(target_audio)
+        th = ExportThread(target_audio, a, os.path.abspath(export),
+                          layers=None, params=None, lyrics=None)
+        res = {"ok": None, "err": None}
+        th.done.connect(lambda path: res.update(ok=path))
+        th.fail.connect(lambda msg: res.update(err=msg))
+        th.log.connect(lambda line: print("LOG", line, flush=True))
+        t0 = _t.time()
+        th.run()  # 直接同步跑
+        if res["ok"]:
+            print("EXPORT_OK", res["ok"], "%.1fs" % (_t.time() - t0), flush=True)
+        else:
+            print("EXPORT_FAIL", res["err"], flush=True)
+        app.quit()
+        return
+
+    w = MainWindow()
+    if audio:
+        w.load_audio(audio)
+    w.show()
+
+    if shot:
+        def do_shot():
+            img = w.grab()
+            img.save(shot)
+            print("SHOT", shot, img.width(), img.height())
+            app.quit()
+
+        def seek_first():
+            if at is not None and w.analysis:
+                w.seek(at)
+            # 等 Rust 核心渲完这一帧（预览线程），再截图退出
+            QTimer.singleShot(1800, do_shot)
+
+        def wait_analysis():
+            if w.analysis:
+                QTimer.singleShot(300, seek_first)
+            else:
+                QTimer.singleShot(200, wait_analysis)
+
+        QTimer.singleShot(300, wait_analysis)
+
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
