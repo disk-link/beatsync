@@ -1903,9 +1903,11 @@ fn onset_env(p: &Project, frame: f64) -> f32 {
     if idx == 0 {
         return 0.0;
     }
-    let last = p.onsets[idx - 1][0];
+    let last = p.onsets[idx - 1];
     let half = (p.fps * 0.5).max(1.0);
-    (1.0 - (frame - last).max(0.0) / half).clamp(0.0, 1.0) as f32
+    let maxs = p.onsets.iter().map(|o| o[1]).fold(0.0f64, f64::max).max(1e-6);
+    let strength = (last[1] / maxs).clamp(0.15, 1.0);
+    (strength * (1.0 - (frame - last[0]).max(0.0) / half)).clamp(0.0, 1.0) as f32
 }
 
 fn toss_every_halves(p: &Project, frame: f64) -> i64 {

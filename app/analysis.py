@@ -106,6 +106,188 @@ def measure_bpm_phase(env: np.ndarray):
     return 60.0 / best[1], best[2]
 
 
+
+
+# ---------- v2：频谱通量 + 自适应阈值 + DP 节拍跟踪 ----------
+BANDS = 48
+_BAND_EDGES = None
+
+
+def _band_edges(sr, n_fft):
+    global _BAND_EDGES
+    if _BAND_EDGES is not None:
+        return _BAND_EDGES
+    lo, hi = 35.0, min(12000.0, sr / 2 - 200)
+    edges = [lo * (hi / lo) ** (b / BANDS) for b in range(BANDS + 1)]
+    bins = np.array([int(e / (sr / n_fft)) for e in edges])
+    b = np.clip(bins, 0, n_fft // 2)
+    _BAND_EDGES = b
+    return b
+
+
+def spectral_onset_env(x: np.ndarray, sr: int = SR, hop_s: float = HOP_S, n_fft: int = 1024):
+    """对数频段频谱通量（SuperFlux 简化版）：分频段取正差分、频率方向取最大，
+    再做自适应中值门限与归一化。返回 10ms 帧的 (env, low_env)。"""
+    hop = int(sr * hop_s)
+    if len(x) < n_fft:
+        return np.zeros(0), np.zeros(0)
+    n = 1 + (len(x) - n_fft) // hop
+    pad = np.pad(x.astype(np.float32), (0, max(0, (n - 1) * hop + n_fft - len(x))))
+    idx = np.arange(n_fft)[None, :] + hop * np.arange(n)[:, None]
+    frames = pad[idx] * np.hanning(n_fft).astype(np.float32)[None, :]
+    mag = np.abs(np.fft.rfft(frames, axis=1)).astype(np.float32)
+    logmag = np.log1p(mag * 8.0)
+    edges = _band_edges(sr, n_fft)
+    b = np.zeros((n, BANDS), dtype=np.float32)
+    for k in range(BANDS):
+        lo, hi = int(edges[k]), max(int(edges[k]) + 1, int(edges[k + 1]))
+        b[:, k] = logmag[:, lo:hi].mean(axis=1)
+    # 频率方向 max 滤波（抑制颤音/谐波抖动）
+    bmax = b.copy()
+    bmax[:, 1:] = np.maximum(b[:, 1:], b[:, :-1])
+    bmax[:, :-1] = np.maximum(bmax[:, :-1], b[:, 1:])
+    diff = np.maximum(0.0, b[1:] - bmax[:-1])
+    weights = np.concatenate([np.linspace(1.5, 1.15, 10), np.linspace(1.15, 1.0, 16),
+                              np.linspace(1.0, 0.85, BANDS - 26)]).astype(np.float32)
+    flux = (diff * weights[None, :]).sum(axis=1)
+    # 自适应中值门限：减去 ±0.4s 滑动中值
+    win = 41
+    padf = np.pad(flux, (win // 2, win // 2), mode="edge")
+    from numpy.lib.stride_tricks import sliding_window_view
+    med = np.median(sliding_window_view(padf, win), axis=1)
+    env = np.maximum(0.0, flux - 1.2 * med)
+    ref = float(np.percentile(env, 98)) if len(env) else 1.0
+    env = np.clip(env / max(1e-9, ref), 0.0, 1.0)
+    low = (diff[:, :8] * weights[None, :8]).sum(axis=1)
+    low_med = np.median(sliding_window_view(np.pad(low, (win // 2, win // 2), mode="edge"), win), axis=1)
+    low = np.maximum(0.0, low - low_med)
+    low_ref = float(np.percentile(low, 98)) if len(low) else 1.0
+    low = np.clip(low / max(1e-9, low_ref), 0.0, 1.0)
+    return env, low
+
+
+def _pick_peaks(env: np.ndarray, low: np.ndarray | None = None, min_gap_s: float = 0.09,
+                rel: float = 0.2, abs_min: float = 0.15):
+    """局部极大 + 自适应阈值；有低频包络时要求「低频有冲击 或 全频很强」，
+    更偏向鼓点而不是人声/旋律。返回 [(frame10ms, strength)]。"""
+    if len(env) == 0:
+        return []
+    gap = max(1, int(min_gap_s / HOP_S))
+    thr = max(abs_min, rel * float(np.percentile(env, 90)))
+    cand = []
+    for i in range(1, len(env) - 1):
+        if env[i] > env[i - 1] and env[i] >= env[i + 1] and env[i] >= thr:
+            if low is None or low[i] > 0.10 or env[i] > 0.55:
+                cand.append((i, float(env[i])))
+    out = []
+    for i, v in cand:
+        if out and i - out[-1][0] < gap:
+            if v > out[-1][1]:
+                out[-1] = (i, v)
+        else:
+            out.append((i, v))
+    return out
+
+
+def track_beats(env: np.ndarray, period_s: float):
+    """动态规划节拍跟踪（Ellis 2007 简化）：在起音候选上找最大得分序列，
+    再加入「对数间隔惩罚」，最后线性回归修正周期/相位。"""
+    peaks = _pick_peaks(env, None, 0.05, 0.12, 0.05)
+    if len(peaks) < 8 or period_s <= 0:
+        return None
+    ts = np.array([p[0] * HOP_S for p in peaks])
+    vs = np.array([p[1] for p in peaks])
+    P = period_s
+    score = vs.copy()
+    prev = np.full(len(ts), -1, dtype=int)
+    for i in range(len(ts)):
+        lo_t, hi_t = ts[i] - 2.0 * P, ts[i] - 0.5 * P
+        j = np.searchsorted(ts, lo_t)
+        best, bj = -1e9, -1
+        while j < i and ts[j] <= hi_t:
+            d = abs(np.log(max(1e-6, (ts[i] - ts[j]) / P)))
+            s = score[j] - 4.0 * d
+            if s > best:
+                best, bj = s, j
+            j += 1
+        if bj >= 0:
+            score[i] = vs[i] + best
+            prev[i] = bj
+    end = int(np.argmax(score))
+    chain = []
+    while end >= 0:
+        chain.append(end)
+        end = prev[end]
+    chain.reverse()
+    if len(chain) < 6:
+        return None
+    bt = ts[chain]
+    good = [bt[0]]
+    for t in bt[1:]:
+        d = t - good[-1]
+        if 0.7 * P <= d <= 1.45 * P:
+            good.append(t)
+    bt = np.array(good)
+    if len(bt) < 8:
+        return None
+    idx = np.arange(len(bt), dtype=np.float64)
+    A = np.stack([idx, np.ones_like(idx)], axis=1)
+    coef, *_ = np.linalg.lstsq(A, bt, rcond=None)
+    period = float(coef[0])
+    phase = float(coef[1] % period)
+    if period <= 0:
+        return None
+    resid = bt - (phase + idx * period)
+    return {"period": period, "phase": phase, "beats": bt.tolist(),
+            "resid_ms": float(np.sqrt(np.mean(resid ** 2)) * 1000.0)}
+
+
+def track_beats(env: np.ndarray, period_s: float):
+    """动态规划节拍跟踪（Ellis 2007 简化）：在起音候选上找最大得分序列，
+    再加入「对数间隔惩罚」，最后线性回归修正周期/相位。"""
+    peaks = _pick_peaks(env, None, 0.05, 0.12, 0.05)
+    if len(peaks) < 8 or period_s <= 0:
+        return None
+    ts = np.array([p[0] * HOP_S for p in peaks])
+    vs = np.array([p[1] for p in peaks])
+    P = period_s
+    score = vs.copy()
+    prev = np.full(len(ts), -1, dtype=int)
+    for i in range(len(ts)):
+        lo_t, hi_t = ts[i] - 2.0 * P, ts[i] - 0.5 * P
+        j = np.searchsorted(ts, lo_t)
+        best, bj = -1e9, -1
+        while j < i and ts[j] <= hi_t:
+            d = abs(np.log(max(1e-6, (ts[i] - ts[j]) / P)))
+            s = score[j] - 4.0 * d
+            if s > best:
+                best, bj = s, j
+            j += 1
+        if bj >= 0:
+            score[i] = vs[i] + best
+            prev[i] = bj
+    end = int(np.argmax(score))
+    chain = []
+    while end >= 0:
+        chain.append(end)
+        end = prev[end]
+    chain.reverse()
+    if len(chain) < 6:
+        return None
+    bt = ts[chain]
+    idx = np.arange(len(bt), dtype=np.float64)
+    A = np.stack([idx, np.ones_like(idx)], axis=1)
+    coef, *_ = np.linalg.lstsq(A, bt, rcond=None)
+    period = float(coef[0])
+    phase = float(coef[1] % period)
+    if period <= 0:
+        return None
+    # 拍点残差（毫秒），越小越稳
+    resid = bt - (phase + idx * period)
+    return {"period": period, "phase": phase, "beats": bt.tolist(),
+            "resid_ms": float(np.sqrt(np.mean(resid ** 2)) * 1000.0)}
+
+
 class Analysis:
     def __init__(self, path: str):
         self.samples = decode_mono(path)
@@ -125,12 +307,25 @@ class Analysis:
             prev = v if v > prev else prev * 0.86 + v * 0.14
             smooth[i] = prev
         self.level = smooth
-        raw_env = onset_env(self.samples)
-        # 用 98 分位归一，避免个别尖峰把整体压扁（环形频谱/预览都吃这个）
-        ref = float(np.percentile(raw_env, 98)) if len(raw_env) else 1.0
-        self.env = np.clip(raw_env / max(1e-9, ref), 0.0, 1.0)
-        self.raw_env = raw_env  # 保留未归一化包络，供 onset 提取
-        self.bpm, self.phase = measure_bpm_phase(raw_env)
+        # v2：对数频段频谱通量（SuperFlux 简化）+ 自适应阈值
+        raw_env, low_env = spectral_onset_env(self.samples)
+        self.env = raw_env  # 已是 0..1
+        self.raw_env = raw_env
+        self.low_env = low_env
+        bpm0, phase0 = measure_bpm_phase(raw_env)
+        self.bpm, self.phase = bpm0, phase0
+        self.beats = None
+        self.beat_resid_ms = None
+        if bpm0 > 0:
+            tr = track_beats(raw_env, 60.0 / bpm0)
+            if tr is not None:
+                # DP 序列若跳八度（周期差近 2 倍）就丢弃，保守回退
+                ratio = tr["period"] / (60.0 / bpm0)
+                if 0.66 < ratio < 1.5 and tr["resid_ms"] < 35.0:
+                    self.bpm = 60.0 / tr["period"]
+                    self.phase = tr["phase"]
+                    self.beats = tr["beats"]
+                    self.beat_resid_ms = tr["resid_ms"]
         self.period = 60.0 / self.bpm if self.bpm > 0 else 0.5
         # samples 保留：频谱（STFT）与 onset 都要用
 
@@ -158,20 +353,18 @@ def frame_onsets(a: "Analysis", fps: int = 30, frames: int | None = None):
     if mx <= 0:
         return []
     n_frames = frames or int(a.duration * fps) + 1
-    # 每帧对应 10ms 帧区间
-    hop_s = HOP_S
+    peaks = _pick_peaks(env, getattr(a, 'low_env', None), 0.09, 0.2, 0.15)
     out = []
     last = -99
-    for i in range(1, len(env) - 1):
-        if env[i] > env[i - 1] and env[i] >= env[i + 1] and env[i] > 0.08 * mx:
-            f = int(round(i * hop_s * fps))
-            if f - last < 3:
-                if out and float(env[i]) > out[-1][1]:
-                    out[-1] = [f, float(env[i]) / mx]
-                    last = f
-                continue
-            out.append([f, float(env[i]) / mx])
-            last = f
+    for i, v in peaks:
+        f = int(round(i * HOP_S * fps))
+        if f - last < 2:
+            if out and v > out[-1][1]:
+                out[-1] = [f, float(v)]
+                last = f
+            continue
+        out.append([f, float(v)])
+        last = f
     out = [o for o in out if 0 <= o[0] < n_frames]
     return out
 
