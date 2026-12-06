@@ -1,5 +1,7 @@
 # beatsync
 
+[English](README_EN.md) | **中文**
+
 ![release](https://img.shields.io/github/v/release/disk-link/beatsync?label=release) ![license](https://img.shields.io/github/license/disk-link/beatsync)
 
 

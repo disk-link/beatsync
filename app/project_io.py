@@ -13,6 +13,7 @@ v1.0 的工程只描述*怎么渲*，不内嵌音频（音频可能几百 MB）�
   slice_end    导出区间终点（秒；null = 到结尾）
 """
 
+import i18n as I18N
 import json
 import os
 import time
@@ -42,13 +43,13 @@ def load(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict) or data.get("format") != FORMAT:
-        raise ValueError("不是 beatsync 工程文件")
+        raise ValueError(I18N.t("不是 beatsync 工程文件"))
     ver = data.get("version", 0)
     if not isinstance(ver, int) or ver > VERSION:
-        raise ValueError("工程版本过新（%s），当前程序只支持到 %s" % (ver, VERSION))
+        raise ValueError(I18N.t("工程版本过新（%s），当前程序只支持到 %s") % (ver, VERSION))
     audio = data.get("audio") or ""
     if audio and not os.path.exists(audio):
-        raise ValueError("找不到工程里的音频：\n%s" % audio)
+        raise ValueError(I18N.t("找不到工程里的音频：\n%s") % audio)
     out = {k: data[k] for k in FIELDS if k in data}
     out.setdefault("bpm_scale", 1.0)
     out.setdefault("phase_nudge", 0.0)
