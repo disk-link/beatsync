@@ -101,6 +101,7 @@ PARAMS_DEFAULT = {
     "spec_radius": 236.0, "spec_len": 160.0, "spec_width": 1.0, "spec_alpha": 1.0,
     # 歌词 / 中文条
     "lyric_scale": 1.0, "lyric_hold": 6.0,
+    "lyric_karaoke": 0.0,
     # 常驻几何 / 抛掷
     "shape_scale": 0.62, "toss_size": 1.0, "toss_adaptive": 1.0,
     # 放射线 / 颗粒
@@ -110,15 +111,15 @@ PARAMS_DEFAULT = {
     "vignette_strength": 0.020, "vignette_depth": 260.0,
     "scan_gap": 3.0, "scan_alpha": 0.055,
     "wash_gap": 34.0, "wash_alpha": 0.16,
-    "impact_radius": 840.0, "impact_strength": 0.30,
-    "beatflash_strength": 0.10,
+    "impact_radius": 620.0, "impact_strength": 0.18,
+    "beatflash_strength": 0.05,
     "sweep_width": 0.22, "sweep_alpha": 0.055,
     "letterbox_h": 0.055,
     # v1.6.1 附加特效
     "ghost_alpha": 0.18, "particle_count": 18.0, "particle_size": 10.0,
     "wave_h": 110.0, "dust_count": 36.0,
-    "glitch_bands": 7.0, "glitch_amount": 26.0, "glitch_rate": 0.55,
-    "shake_strength": 10.0, "zoom_amount": 0.025,
+    "glitch_bands": 5.0, "glitch_amount": 14.0, "glitch_rate": 0.32,
+    "shake_strength": 10.0, "zoom_amount": 0.012,
     "rgb_px": 5.0, "rgb_strength": 0.85,
     "ghost_adaptive": 1.0, "particles_adaptive": 1.0,
     "glitch_adaptive": 1.0, "shake_adaptive": 1.0,
@@ -140,7 +141,8 @@ def split_title(path: str):
 def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dict | None = None,
           params: dict | None = None, lyrics: list | None = None,
           bpm: float | None = None, phase: float | None = None,
-          style: str | None = None, palette: str | None = None) -> dict:
+          style: str | None = None, palette: str | None = None,
+          sections: list | None = None) -> dict:
     import analysis as _an
     frames = int(a.duration * FPS)
     spec, bands = _an.frame_spec(a, int(FPS), frames + 1)
@@ -168,6 +170,9 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
         # 版式风格：bauhaus / vhs / hud / zine / minimal；配色另存
         "style": style or "bauhaus",
         "palette": palette or "",
+        "sections": sections or [],
+        # 分段分镜：[{start, style?, palette?}, ...]，空=整片统一
+        "sections": sections or [],
         "env": frame_env(a),
         "onsets": onsets,
         "spec": spec,

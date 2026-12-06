@@ -23,7 +23,7 @@ VERSION = 1
 
 FIELDS = (
     "audio", "out", "layers", "params", "lyrics", "lyrics_path",
-    "bpm_scale", "phase_nudge", "slice_start", "slice_end", "style", "palette",
+    "bpm_scale", "phase_nudge", "slice_start", "slice_end", "style", "palette", "sections",
 )
 
 
@@ -57,6 +57,7 @@ def load(path: str) -> dict:
     out.setdefault("slice_end", None)
     out.setdefault("style", "bauhaus")
     out.setdefault("palette", "")
+    out.setdefault("sections", [])
     return out
 
 

@@ -339,7 +339,16 @@ impl Default for Layers {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
+struct Section {
+    start: f64,
+    #[serde(default)]
+    style: Option<String>,
+    #[serde(default)]
+    palette: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
 struct Project {
     width: u32,
     height: u32,
@@ -380,6 +389,9 @@ struct Project {
     /// 配色（classic / neon / acid / mono / tape），缺省=跟随风格
     #[serde(default)]
     palette: Option<String>,
+    /// 分段分镜：从 start 秒起切换版式/配色（空=整片统一）
+    #[serde(default)]
+    sections: Vec<Section>,
 }
 
 fn default_bands() -> u32 {
@@ -1183,6 +1195,40 @@ fn draw_lyric_body(
         }
     }
 
+    // 逐字高亮（karaoke）：按行时长把已唱部分用 accent 覆盖
+    if pv(p, "lyric_karaoke", 0.0) >= 0.5 && treatment != 0 && treatment != 1 {
+        let next_t = p
+            .lyrics
+            .get(idx as usize + 1)
+            .map(|l| l.t)
+            .unwrap_or(line.t + 2.5);
+        let dur = (next_t - line.t).clamp(0.6, 8.0);
+        let prog = ((line_age / dur) as f32).clamp(0.0, 1.0);
+        for (li, l) in lines.iter().enumerate() {
+            let lw = anton.width(size, l);
+            let bx = cx - lw / 2.0;
+            let by = text_top + size * 0.78 + li as f32 * lh;
+            let mut prefix = String::new();
+            let mut wsum = 0.0f32;
+            for ch in l.chars() {
+                let adv = {
+                    use ab_glyph::ScaleFont;
+                    let f = anton.font.as_scaled(PxScale::from(size));
+                    f.h_advance(f.glyph_id(ch))
+                };
+                if wsum + adv > prog * lw {
+                    break;
+                }
+                prefix.push(ch);
+                wsum += adv;
+            }
+            if !prefix.is_empty() {
+                let hl = if treatment == 1 { bg } else { accent };
+                anton.draw_tracked_mode(pm, bx, by, size, 0.005, &prefix, hl, 1.0, false);
+            }
+        }
+    }
+
     // 「阴影」= treatment 2/3 的三色套印；其它 treatment 无底板/无阴影
 
     // 中文条（只有存在 zh 时）
@@ -1569,8 +1615,24 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let beat = beat_at(p, t_raw);
     let bar = (beat / 4.0).floor() as i64;
     let bar_local = (beat - bar as f64 * 4.0) as f32;
-    let style = p.style.as_deref().unwrap_or("bauhaus");
-    let pal = palette_of(style, p.palette.as_deref());
+    let mut style_owned = p.style.clone().unwrap_or_else(|| "bauhaus".to_string());
+    let mut palette_owned = p.palette.clone();
+    for sec in &p.sections {
+        if t_raw + 1e-9 >= sec.start {
+            if let Some(st) = &sec.style {
+                if !st.is_empty() {
+                    style_owned = st.clone();
+                }
+            }
+            if let Some(pl) = &sec.palette {
+                if !pl.is_empty() {
+                    palette_owned = Some(pl.clone());
+                }
+            }
+        }
+    }
+    let style = style_owned.as_str();
+    let pal = palette_of(style, palette_owned.as_deref());
     let bi = bg_variant(pal, bar.rem_euclid(6) as usize);
     let (bg, ink, accent) = palette_schemes(pal)[bar.rem_euclid(5) as usize];
     let lay = lay_of(style);
@@ -1749,10 +1811,10 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         light_sweep(&mut pm, w, h, PAPER, bar_local, pv(p, "sweep_width", 0.22), pv(p, "sweep_alpha", 0.055));
     }
     if p.layers.impact {
-        impact_ring(&mut pm, w, h, PAPER, pulse, pv(p, "impact_radius", 840.0), pv(p, "impact_strength", 0.30));
+        impact_ring(&mut pm, w, h, PAPER, pulse, pv(p, "impact_radius", 620.0), pv(p, "impact_strength", 0.18));
     }
     if p.layers.beatflash {
-        beat_flash(&mut pm, w, h, PAPER, pulse, pv(p, "beatflash_strength", 0.10));
+        beat_flash(&mut pm, w, h, PAPER, pulse, pv(p, "beatflash_strength", 0.05));
     }
     if p.layers.scanlines {
         scanlines(&mut pm, w, h, INK, pv(p, "scan_gap", 3.0), pv(p, "scan_alpha", 0.055));
@@ -1775,16 +1837,16 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         let env = onset_env(p, frame as f64);
         let adaptive = pv(p, "glitch_adaptive", 1.0) >= 0.5;
         let rate = if adaptive {
-            pv(p, "glitch_rate", 0.55) * (0.35 + 1.7 * env)
+            pv(p, "glitch_rate", 0.32) * (0.35 + 1.7 * env)
         } else {
-            pv(p, "glitch_rate", 0.55)
+            pv(p, "glitch_rate", 0.32)
         };
         let amt = if adaptive {
-            pv(p, "glitch_amount", 26.0) * (0.55 + 1.1 * env)
+            pv(p, "glitch_amount", 14.0) * (0.55 + 1.1 * env)
         } else {
-            pv(p, "glitch_amount", 26.0)
+            pv(p, "glitch_amount", 14.0)
         };
-        glitch_slices(&mut pm, frame, pulse, pv(p, "glitch_bands", 7.0) as i32, amt * rs(), rate);
+        glitch_slices(&mut pm, frame, pulse, pv(p, "glitch_bands", 5.0) as i32, amt * rs(), rate);
     }
     if p.layers.shake {
         let adaptive = pv(p, "shake_adaptive", 1.0) >= 0.5;
@@ -1806,9 +1868,9 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         let adaptive = pv(p, "zoom_adaptive", 1.0) >= 0.5;
         let env = onset_env(p, frame as f64);
         let amt = if adaptive {
-            pv(p, "zoom_amount", 0.025) * (0.35 + 1.9 * env)
+            pv(p, "zoom_amount", 0.012) * (0.35 + 1.9 * env)
         } else {
-            pv(p, "zoom_amount", 0.025) * pulse
+            pv(p, "zoom_amount", 0.012) * pulse
         };
         zoom_frame(&mut pm, 1.0 + amt);
     }

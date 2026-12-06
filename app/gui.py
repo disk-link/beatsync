@@ -18,13 +18,13 @@ import tempfile
 import time
 
 from PySide6.QtCore import QProcess, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QBrush, QPainterPath,
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QPainter, QPen, QBrush, QPainterPath,
                            QPixmap, QPolygonF, QShortcut, QKeySequence)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
     QMainWindow, QMenu, QMessageBox, QFrame, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider,
-    QLineEdit, QListWidget, QListWidgetItem, QComboBox, QFormLayout,
+    QLineEdit, QListWidget, QListWidgetItem, QComboBox, QFormLayout, QInputDialog,
     QVBoxLayout, QWidget,
 )
 
@@ -35,9 +35,11 @@ from netease_ui import (NeteaseDialog, NeteaseFetchWorker, NeteaseSearchWorker,
                         NeteaseWorker, _NET_THREADS)
 import project_builder as pb
 import project_io as pio
+import presets as prs
+from editors import LyricsDialog, SectionsDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.1"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -61,6 +63,23 @@ def _runtime_dirs():
         if d and d not in uniq:
             uniq.append(d)
     return uniq
+
+
+def _asset(name: str):
+    """在 exe 目录 / _MEIPASS / 源码目录里找 assets 下的资源。"""
+    for d in _runtime_dirs():
+        p = os.path.join(d, "assets", name)
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+def _install_app_icon(app):
+    p = _asset("beatsync.ico")
+    if p:
+        app.setWindowIcon(QIcon(p))
+    qss = _asset("beatsync.png")  # 备用：某些环境 ico 读取失败
+    return p or qss
 
 
 def _find_core():
@@ -222,7 +241,7 @@ class ExportThread(QThread):
     fail = Signal(str)
 
     def __init__(self, audio, analysis, out_path, layers=None, params=None, lyrics=None,
-                 start_sec=None, end_sec=None, style=None, palette=None):
+                 start_sec=None, end_sec=None, style=None, palette=None, sections=None):
         super().__init__()
         self.audio = audio
         self.analysis = analysis
@@ -234,6 +253,7 @@ class ExportThread(QThread):
         self.end_sec = end_sec
         self.style = style
         self.palette = palette
+        self.sections = sections or []
         self.ffmpeg = FFMPEG
         self._proc = None
         self._cancel = False
@@ -313,7 +333,7 @@ class ExportThread(QThread):
                              params=self.params, lyrics=self.lyrics,
                              bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                              phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                             style=self.style, palette=self.palette)
+                             style=self.style, palette=self.palette, sections=self.sections)
             json_path = EXPORT_JSON
             fps = float(proj.get("fps") or 30.0)
             f0 = int(round(self.start_sec * fps)) if self.start_sec else 0
@@ -785,6 +805,7 @@ PARAM_ITEMS = [
     (I18N.t("歌词 / 中文条"), [
         ("lyric_scale", I18N.t("歌词缩放"), 0.6, 1.8, 0.05, 2),
         ("lyric_hold", I18N.t("单句最多显示(s)"), 0.5, 20, 0.5, 1),
+        ("lyric_karaoke", I18N.t("逐字高亮"), 0, 1, 1, 0),
     ]),
     (I18N.t("常驻几何 / 抛掷"), [
         ("shape_scale", I18N.t("几何缩放×"), 0.2, 1.6, 0.05, 2),
@@ -873,8 +894,8 @@ LAYER_PARAMS = {
     "toss": _pp("toss_size", "toss_adaptive"),
     "rays": _pp("ray_count", "ray_alpha"),
     "grain": _pp("grain_strength"),
-    "lyrics": _pp("lyric_scale", "lyric_hold"),
-    "zh": _pp("lyric_scale", "lyric_hold"),
+    "lyrics": _pp("lyric_scale", "lyric_hold", "lyric_karaoke"),
+    "zh": _pp("lyric_scale", "lyric_hold", "lyric_karaoke"),
     "intro": [],
     "endfade": [],
     "hatch": _pp("hatch_gap", "hatch_alpha"),
@@ -1169,6 +1190,7 @@ class MainWindow(QMainWindow):
         self.layers = dict(LAYERS_DEFAULT)
         self.style = "bauhaus"
         self.palette = ""
+        self.sections = []
         self.auto_netease = True
         self._net_worker = None
         self._net_pending = False
@@ -1238,6 +1260,8 @@ class MainWindow(QMainWindow):
         act_import.triggered.connect(self.open_lyrics_file)
         act_builtin = lmenu.addAction(I18N.t("使用内置歌词"))
         act_builtin.triggered.connect(self.use_builtin_lyrics)
+        act_edit = lmenu.addAction(I18N.t("编辑歌词…"))
+        act_edit.triggered.connect(self.open_lyrics_editor)
         lmenu.addSeparator()
         act_net = lmenu.addAction(I18N.t("从网易云获取歌词…"))
         act_net.triggered.connect(self.open_netease_dialog)
@@ -1275,6 +1299,13 @@ class MainWindow(QMainWindow):
         self.cmb_lang.setToolTip(I18N.t("界面语言：切换后会重启应用"))
         self.cmb_lang.currentIndexChanged.connect(self._on_lang_changed)
         head.addWidget(self.cmb_lang)
+        self.btn_presets = QPushButton(I18N.t("预设"))
+        self.btn_presets.setMenu(self._build_preset_menu())
+        head.addWidget(self.btn_presets)
+        self.btn_sections = QPushButton(I18N.t("分段"))
+        self.btn_sections.setToolTip(I18N.t("按段落切换版式/配色"))
+        self.btn_sections.clicked.connect(self.open_sections)
+        head.addWidget(self.btn_sections)
         self.btn_export = QPushButton(I18N.t("导出视频"))
         self.btn_export.setObjectName("Primary")
         self.btn_export.clicked.connect(self.export_video)
@@ -1452,6 +1483,7 @@ class MainWindow(QMainWindow):
                            "lyrics_path": self.lyrics_path,
                            "bpm_scale": self.bpm_scale, "phase_nudge": self.phase_nudge,
                            "style": self.style, "palette": self.palette,
+                           "sections": self.sections,
                            "auto_netease": self.auto_netease,
                            "lang": "en" if I18N.is_en() else "zh",
                            "ffmpeg": FFMPEG},
@@ -1614,7 +1646,7 @@ class MainWindow(QMainWindow):
                                   layers=self.layers, params=self.params, lyrics=self.lyrics,
                                   bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                                   phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                                  style=self.style, palette=self.palette)
+                                  style=self.style, palette=self.palette, sections=self.sections)
             self._write_preview()
         except Exception as e:  # noqa: BLE001
             self.lbl_status.setText(I18N.t("工程生成失败: %s") % e)
@@ -1636,6 +1668,122 @@ class MainWindow(QMainWindow):
         self._save_ui_state()
         self._rebuild_project()
         self.lbl_status.setText(I18N.t("配色已切换：") + self.cmb_palette.currentText())
+
+    # ---------- 外观预设 ----------
+    def _build_preset_menu(self):
+        menu = QMenu(self.btn_presets if hasattr(self, "btn_presets") else None)
+        for _p in prs.BUILTIN:
+            act = menu.addAction(_p["name"])
+            act.triggered.connect(lambda _=False, preset=_p: self.apply_preset(preset))
+        custom = prs.load_custom()
+        if custom:
+            menu.addSeparator()
+            for _p in custom:
+                act = menu.addAction(_p.get("name", "?"))
+                act.triggered.connect(lambda _=False, preset=_p: self.apply_preset(preset))
+        menu.addSeparator()
+        menu.addAction(I18N.t("保存当前为预设…")).triggered.connect(self.save_preset)
+        menu.addAction(I18N.t("导入预设…")).triggered.connect(self.import_presets)
+        menu.addAction(I18N.t("导出预设…")).triggered.connect(self.export_presets)
+        return menu
+
+    def _refresh_preset_menu(self):
+        if hasattr(self, "btn_presets"):
+            self.btn_presets.setMenu(self._build_preset_menu())
+
+    def apply_preset(self, preset):
+        self.layers = {**LAYERS_DEFAULT, **(preset.get("layers") or {})}
+        self.params = {**pb.PARAMS_DEFAULT, **(preset.get("params") or {})}
+        self.style = self._coerce_style(preset.get("style"))
+        self.palette = self._coerce_palette(preset.get("palette"))
+        if hasattr(self, "cmb_style"):
+            _keys = [k for k, _ in STYLE_ITEMS]
+            self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
+            _pkeys = [k for k, _ in PALETTE_ITEMS]
+            self.cmb_palette.setCurrentIndex(_pkeys.index(self.palette) if self.palette in _pkeys else 0)
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText(I18N.t("已应用预设：") + preset.get("name", ""))
+
+    def save_preset(self):
+        name, ok = QInputDialog.getText(self, I18N.t("保存预设"), I18N.t("预设名称："))
+        if not ok or not name.strip():
+            return
+        preset = {
+            "name": name.strip(),
+            "style": self.style,
+            "palette": self.palette,
+            "layers": dict(self.layers),
+            "params": dict(self.params),
+        }
+        items = [p for p in prs.load_custom() if p.get("name") != preset["name"]]
+        items.append(preset)
+        prs.save_custom(items)
+        self._refresh_preset_menu()
+        self.lbl_status.setText(I18N.t("预设已保存：") + preset["name"])
+
+    def import_presets(self):
+        path, _ = QFileDialog.getOpenFileName(self, I18N.t("导入预设"), "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                data = [data]
+            items = [p for p in prs.load_custom() if p.get("name")]
+            names = {p.get("name") for p in items}
+            for p in data:
+                if isinstance(p, dict) and p.get("name") and p["name"] not in names:
+                    items.append(p)
+            prs.save_custom(items)
+            self._refresh_preset_menu()
+            self.lbl_status.setText(I18N.t("已导入 %d 个预设") % max(0, len(items) - len(names)))
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, I18N.t("导入预设失败"), str(e))
+
+    def export_presets(self):
+        items = prs.load_custom()
+        if not items:
+            QMessageBox.information(self, I18N.t("导出预设"), I18N.t("还没有保存过自定义预设。"))
+            return
+        path, _ = QFileDialog.getSaveFileName(self, I18N.t("导出预设"), "beatsync-presets.json", "JSON (*.json)")
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+        self.lbl_status.setText(I18N.t("预设已导出：") + os.path.basename(path))
+
+    # ---------- 分段 / 分镜 ----------
+    def open_sections(self):
+        if not self.analysis:
+            self.lbl_status.setText(I18N.t("先打开音频再分段"))
+            return
+        period = 60.0 / max(1e-6, self.analysis.bpm * max(1e-6, self.bpm_scale))
+        dlg = SectionsDialog(self.sections, period, self.analysis.duration, self)
+        if dlg.exec():
+            self.sections = dlg.result_sections()
+            self._save_ui_state()
+            self._rebuild_project()
+            self.lbl_status.setText(I18N.t("分段已更新：%d 段") % len(self.sections))
+
+    # ---------- 歌词编辑 ----------
+    def open_lyrics_editor(self):
+        rows = self.lyrics
+        if rows is None:
+            builtin = "MONEY IN MY POCKET" in os.path.basename(self.audio_path or "").upper()
+            if builtin:
+                rows = [{"t": t, "en": en, "zh": zh} for t, en, zh in pb.LRC]
+            else:
+                rows = []
+        dlg = LyricsDialog(rows, current_t=lambda: self._last_t, parent=self)
+        if dlg.exec():
+            self.lyrics = dlg.result_rows()
+            self.lyrics_path = None
+            self._lyrics_audio = self.audio_path
+            self._save_ui_state()
+            self._rebuild_project()
+            self.lbl_status.setText(I18N.t("歌词已更新：%d 行") % len(self.lyrics))
 
     def open_layers(self):
         old = getattr(self, "_layers_dlg", None)
@@ -1681,6 +1829,7 @@ class MainWindow(QMainWindow):
             "phase_nudge": self.phase_nudge,
             "style": self.style,
             "palette": self.palette,
+            "sections": self.sections,
             "slice_start": 0.0,
             "slice_end": None,
         }
@@ -1692,6 +1841,7 @@ class MainWindow(QMainWindow):
         self.phase_nudge = float(st.get("phase_nudge") or 0.0)
         self.style = self._coerce_style(st.get("style"))
         self.palette = self._coerce_palette(st.get("palette"))
+        self.sections = st.get("sections") or []
         if hasattr(self, "cmb_style"):
             _keys = [k for k, _ in STYLE_ITEMS]
             self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
@@ -1968,7 +2118,7 @@ class MainWindow(QMainWindow):
         th = ExportThread(self.audio_path, self.analysis, job["out"], layers=dict(self.layers),
                           params=dict(self.params), lyrics=self.lyrics,
                           start_sec=job.get("start"), end_sec=job.get("end"),
-                          style=self.style, palette=self.palette)
+                          style=self.style, palette=self.palette, sections=self.sections)
         # 让核心拿到同一套 BPM 校正
         th.bpm_scale = self.bpm_scale
         th.phase_nudge = self.phase_nudge
@@ -2047,6 +2197,7 @@ def _selfcheck_report():
 def main():
     if "--selfcheck" in sys.argv:
         app = QApplication(sys.argv)
+        _install_app_icon(app)
         text, out = _selfcheck_report()
         print(text)
         print("written:", out)
@@ -2075,6 +2226,7 @@ def main():
             continue
         qt_args.append(a)
     app = QApplication(qt_args)
+    _install_app_icon(app)
     args = raw_args
     shot = None
     at = None
