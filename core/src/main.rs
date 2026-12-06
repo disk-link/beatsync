@@ -1439,7 +1439,12 @@ fn drawn_waveform(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, accent: Rg
 fn drawn_particles(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, accent: Rgb) {
     let fps = p.fps.max(1.0);
     let t = frame as f32 / fps as f32;
-    let n = pv(p, "particle_count", 18.0).clamp(2.0, 80.0) as i32;
+    let mut n_f = pv(p, "particle_count", 18.0).clamp(2.0, 80.0);
+    if pv(p, "particles_adaptive", 1.0) >= 0.5 {
+        let d = onset_density(p, frame as f64, p.fps * 0.5) as f32;
+        n_f = (n_f * (0.45 + 0.16 * d)).clamp(2.0, 80.0);
+    }
+    let n = n_f as i32;
     let size = pv(p, "particle_size", 10.0);
     let life = 0.9f32;
     let w = p.width as f32;
@@ -1701,34 +1706,58 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         drawn_dust(&mut pm, t_raw as f32, w, h, ink, pv(p, "dust_count", 36.0));
     }
     if p.layers.glitch {
-        glitch_slices(
-            &mut pm,
-            frame,
-            pulse,
-            pv(p, "glitch_bands", 7.0) as i32,
-            pv(p, "glitch_amount", 26.0) * rs(),
-            pv(p, "glitch_rate", 0.55),
-        );
+        let env = onset_env(p, frame as f64);
+        let adaptive = pv(p, "glitch_adaptive", 1.0) >= 0.5;
+        let rate = if adaptive {
+            pv(p, "glitch_rate", 0.55) * (0.35 + 1.7 * env)
+        } else {
+            pv(p, "glitch_rate", 0.55)
+        };
+        let amt = if adaptive {
+            pv(p, "glitch_amount", 26.0) * (0.55 + 1.1 * env)
+        } else {
+            pv(p, "glitch_amount", 26.0)
+        };
+        glitch_slices(&mut pm, frame, pulse, pv(p, "glitch_bands", 7.0) as i32, amt * rs(), rate);
     }
-    if p.layers.shake && pulse > 0.05 {
-        let amp = pv(p, "shake_strength", 10.0) * pulse;
-        let dx = (hash(frame as f64 * 1.7) as f32 - 0.5) * 2.0 * amp;
-        let dy = (hash(frame as f64 * 2.3) as f32 - 0.5) * 2.0 * amp;
-        shake_pixels(
-            &mut pm,
-            (dx * rs()).round() as i32,
-            (dy * rs()).round() as i32,
-        );
+    if p.layers.shake {
+        let adaptive = pv(p, "shake_adaptive", 1.0) >= 0.5;
+        let env = onset_env(p, frame as f64);
+        let trig = if adaptive { env > 0.02 } else { pulse > 0.05 };
+        if trig {
+            let k = if adaptive { (0.25 * pulse + 0.95 * env).clamp(0.0, 1.4) } else { pulse };
+            let amp = pv(p, "shake_strength", 10.0) * k;
+            let dx = (hash(frame as f64 * 1.7) as f32 - 0.5) * 2.0 * amp;
+            let dy = (hash(frame as f64 * 2.3) as f32 - 0.5) * 2.0 * amp;
+            shake_pixels(
+                &mut pm,
+                (dx * rs()).round() as i32,
+                (dy * rs()).round() as i32,
+            );
+        }
     }
     if p.layers.zoom_punch {
-        zoom_frame(&mut pm, 1.0 + pv(p, "zoom_amount", 0.025) * pulse);
+        let adaptive = pv(p, "zoom_adaptive", 1.0) >= 0.5;
+        let env = onset_env(p, frame as f64);
+        let amt = if adaptive {
+            pv(p, "zoom_amount", 0.025) * (0.35 + 1.9 * env)
+        } else {
+            pv(p, "zoom_amount", 0.025) * pulse
+        };
+        zoom_frame(&mut pm, 1.0 + amt);
     }
     if p.layers.rgb_split {
-        rgb_split(
-            &mut pm,
-            (pv(p, "rgb_px", 5.0) * rs()).round() as i32,
-            pv(p, "rgb_strength", 0.85),
-        );
+        let adaptive = pv(p, "rgb_adaptive", 1.0) >= 0.5;
+        let env = onset_env(p, frame as f64);
+        let (px, st) = if adaptive {
+            (
+                pv(p, "rgb_px", 5.0) * (0.35 + 1.9 * env),
+                (pv(p, "rgb_strength", 0.85) * (0.45 + 0.95 * env)).clamp(0.0, 1.0),
+            )
+        } else {
+            (pv(p, "rgb_px", 5.0), pv(p, "rgb_strength", 0.85))
+        };
+        rgb_split(&mut pm, (px * rs()).round() as i32, st);
     }
 
     // 四角小字 + 四角 L
@@ -1829,6 +1858,20 @@ fn onset_density(p: &Project, frame: f64, half: f64) -> f64 {
     (b - a) as f64
 }
 
+fn onset_env(p: &Project, frame: f64) -> f32 {
+    // 0..1：最近一次起音之后的衰减包络（半拍内线性衰减）
+    if p.onsets.is_empty() {
+        return 0.0;
+    }
+    let idx = p.onsets.partition_point(|o| o[0] <= frame);
+    if idx == 0 {
+        return 0.0;
+    }
+    let last = p.onsets[idx - 1][0];
+    let half = (p.fps * 0.5).max(1.0);
+    (1.0 - (frame - last).max(0.0) / half).clamp(0.0, 1.0) as f32
+}
+
 fn toss_every_halves(p: &Project, frame: f64) -> i64 {
     // 抛掷节奏跟随鼓点密度：半拍为最小网格，密度越高隔得越少 -> 投得越快
     if pv(p, "toss_adaptive", 1.0) < 0.5 {
@@ -1844,7 +1887,7 @@ fn toss_every_halves(p: &Project, frame: f64) -> i64 {
     }
 }
 
-fn toss_place(pm: &mut Pixmap, p: &Project, idx: f64, u: f32, ink: Rgb, pap: Rgb) {
+fn toss_place(pm: &mut Pixmap, p: &Project, idx: f64, u: f32, ink: Rgb, pap: Rgb, gb: f32) {
     let w = p.width as f32;
     let h = p.height as f32;
     let seed = idx * 7.31;
@@ -1866,7 +1909,7 @@ fn toss_place(pm: &mut Pixmap, p: &Project, idx: f64, u: f32, ink: Rgb, pap: Rgb
     shape(pm, kind, x, y, size, spin, ink, 1.0, pap, 6.0);
     // 拖影：同一抛掷物的前两帧位置淡淡叠一层
     if p.layers.ghost {
-        let ga = pv(p, "ghost_alpha", 0.18);
+        let ga = pv(p, "ghost_alpha", 0.18) * gb;
         for gi in 1..=2 {
             let uu = u - 0.11 * gi as f32;
             if uu <= 0.0 {
@@ -1888,6 +1931,11 @@ fn draw_toss(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, pap: Rgb) {
     if rel < 0.0 {
         return;
     }
+    let gb = if pv(p, "ghost_adaptive", 1.0) >= 0.5 {
+        0.35 + 1.5 * onset_env(p, frame as f64)
+    } else {
+        1.0
+    };
     // 自适应：每个鼓点（起音）投一个，频率与鼓点一致；生命期约 1 拍，允许少量重叠
     if pv(p, "toss_adaptive", 1.0) >= 0.5 && !p.onsets.is_empty() {
         let t = frame as f64;
@@ -1904,7 +1952,7 @@ fn draw_toss(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, pap: Rgb) {
             if std::env::var("BEATSYNC_DEBUG_TOSS").ok().as_deref() == Some("1") {
                 eprintln!("toss frame={} onset={} u={:.2} life={:.1}", frame, j, u, life);
             }
-            toss_place(pm, p, j as f64, u, ink, pap);
+            toss_place(pm, p, j as f64, u, ink, pap, gb);
         }
         return;
     }
@@ -1926,7 +1974,7 @@ fn draw_toss(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, pap: Rgb) {
         if std::env::var("BEATSYNC_DEBUG_TOSS").ok().as_deref() == Some("1") {
             eprintln!("toss frame={} i={} every={} u={:.2}", frame, i, every, u);
         }
-        toss_place(pm, p, i as f64, u, ink, pap);
+        toss_place(pm, p, i as f64, u, ink, pap, gb);
     }
 }
 

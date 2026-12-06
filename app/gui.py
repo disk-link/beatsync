@@ -31,7 +31,7 @@ import project_builder as pb
 import project_io as pio
 from export_dialog import ExportDialog
 
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -798,8 +798,10 @@ PARAM_ITEMS = [
     ]),
     ("拖影 / 爆点", [
         ("ghost_alpha", "拖影透明度", 0.02, 0.60, 0.01, 2),
+        ("ghost_adaptive", "跟随鼓点触发", 0, 1, 1, 0),
         ("particle_count", "爆点数量", 2, 60, 1, 0),
         ("particle_size", "爆点大小", 4, 30, 1, 0),
+        ("particles_adaptive", "跟随鼓点触发", 0, 1, 1, 0),
     ]),
     ("波形 / 尘埃", [
         ("wave_h", "波形高度", 20, 260, 4, 0),
@@ -809,10 +811,14 @@ PARAM_ITEMS = [
         ("glitch_bands", "故障条数", 2, 20, 1, 0),
         ("glitch_amount", "故障位移", 4, 80, 2, 0),
         ("glitch_rate", "故障概率", 0.10, 1.00, 0.05, 2),
+        ("glitch_adaptive", "跟随鼓点触发", 0, 1, 1, 0),
         ("shake_strength", "抖动幅度", 0, 40, 1, 0),
+        ("shake_adaptive", "跟随鼓点触发", 0, 1, 1, 0),
         ("zoom_amount", "缩放冲击", 0, 0.08, 0.002, 3),
+        ("zoom_adaptive", "跟随鼓点触发", 0, 1, 1, 0),
         ("rgb_px", "色差像素", 0, 20, 1, 0),
         ("rgb_strength", "色差强度", 0, 1.0, 0.05, 2),
+        ("rgb_adaptive", "跟随鼓点触发", 0, 1, 1, 0),
     ]),
     ("网点叠加", [
         ("wash_gap", "间距", 10, 80, 2, 0),
@@ -867,14 +873,14 @@ LAYER_PARAMS = {
     "beatflash": _pp("beatflash_strength"),
     "sweep": _pp("sweep_width", "sweep_alpha"),
     "letterbox": _pp("letterbox_h"),
-    "ghost": _pp("ghost_alpha"),
-    "particles": _pp("particle_count", "particle_size"),
+    "ghost": _pp("ghost_alpha", "ghost_adaptive"),
+    "particles": _pp("particle_count", "particle_size", "particles_adaptive"),
     "waveform": _pp("wave_h"),
     "dust": _pp("dust_count"),
-    "shake": _pp("shake_strength"),
-    "rgb_split": _pp("rgb_px", "rgb_strength"),
-    "glitch": _pp("glitch_bands", "glitch_amount", "glitch_rate"),
-    "zoom_punch": _pp("zoom_amount"),
+    "shake": _pp("shake_strength", "shake_adaptive"),
+    "rgb_split": _pp("rgb_px", "rgb_strength", "rgb_adaptive"),
+    "glitch": _pp("glitch_bands", "glitch_amount", "glitch_rate", "glitch_adaptive"),
+    "zoom_punch": _pp("zoom_amount", "zoom_adaptive"),
 }
 
 _STATE_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "beatsync")

@@ -120,6 +120,9 @@ PARAMS_DEFAULT = {
     "glitch_bands": 7.0, "glitch_amount": 26.0, "glitch_rate": 0.55,
     "shake_strength": 10.0, "zoom_amount": 0.025,
     "rgb_px": 5.0, "rgb_strength": 0.85,
+    "ghost_adaptive": 1.0, "particles_adaptive": 1.0,
+    "glitch_adaptive": 1.0, "shake_adaptive": 1.0,
+    "zoom_adaptive": 1.0, "rgb_adaptive": 1.0,
 }
 
 
