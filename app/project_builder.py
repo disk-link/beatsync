@@ -114,6 +114,12 @@ PARAMS_DEFAULT = {
     "beatflash_strength": 0.10,
     "sweep_width": 0.22, "sweep_alpha": 0.055,
     "letterbox_h": 0.055,
+    # v1.6.1 附加特效
+    "ghost_alpha": 0.18, "particle_count": 18.0, "particle_size": 10.0,
+    "wave_h": 110.0, "dust_count": 36.0,
+    "glitch_bands": 7.0, "glitch_amount": 26.0, "glitch_rate": 0.55,
+    "shake_strength": 10.0, "zoom_amount": 0.025,
+    "rgb_px": 5.0, "rgb_strength": 0.85,
 }
 
 

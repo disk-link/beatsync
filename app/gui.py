@@ -31,7 +31,7 @@ import project_builder as pb
 import project_io as pio
 from export_dialog import ExportDialog
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -700,12 +700,22 @@ LAYER_ITEMS = [
     ("beatflash", "拍点闪白"),
     ("sweep", "扫光"),
     ("letterbox", "上下遮幅"),
+    ("ghost", "抛掷拖影"),
+    ("particles", "拍点爆点"),
+    ("waveform", "底部波形"),
+    ("dust", "漂浮尘埃"),
+    ("shake", "镜头抖动"),
+    ("rgb_split", "色差"),
+    ("glitch", "故障切片"),
+    ("zoom_punch", "拍点缩放"),
 ]
 
 LAYERS_DEFAULT = {k: True for k, _ in LAYER_ITEMS}
 LAYERS_DEFAULT["scanlines"] = False
 LAYERS_DEFAULT["halftone_wash"] = False
 LAYERS_DEFAULT["letterbox"] = False
+for _k in ("ghost", "particles", "waveform", "dust", "shake", "rgb_split", "glitch", "zoom_punch"):
+    LAYERS_DEFAULT[_k] = False
 
 STYLE_ITEMS = [
     ("bauhaus", "包豪斯"),
@@ -761,6 +771,24 @@ PARAM_ITEMS = [
         ("scan_gap", "间距", 2, 12, 1, 0),
         ("scan_alpha", "透明度", 0, 0.30, 0.005, 3),
     ]),
+    ("拖影 / 爆点", [
+        ("ghost_alpha", "拖影透明度", 0.02, 0.60, 0.01, 2),
+        ("particle_count", "爆点数量", 2, 60, 1, 0),
+        ("particle_size", "爆点大小", 4, 30, 1, 0),
+    ]),
+    ("波形 / 尘埃", [
+        ("wave_h", "波形高度", 20, 260, 4, 0),
+        ("dust_count", "尘埃数量", 4, 120, 2, 0),
+    ]),
+    ("故障 / 抖动 / 缩放 / 色差", [
+        ("glitch_bands", "故障条数", 2, 20, 1, 0),
+        ("glitch_amount", "故障位移", 4, 80, 2, 0),
+        ("glitch_rate", "故障概率", 0.10, 1.00, 0.05, 2),
+        ("shake_strength", "抖动幅度", 0, 40, 1, 0),
+        ("zoom_amount", "缩放冲击", 0, 0.08, 0.002, 3),
+        ("rgb_px", "色差像素", 0, 20, 1, 0),
+        ("rgb_strength", "色差强度", 0, 1.0, 0.05, 2),
+    ]),
     ("网点叠加", [
         ("wash_gap", "间距", 10, 80, 2, 0),
         ("wash_alpha", "透明度", 0, 0.5, 0.01, 2),
@@ -814,6 +842,14 @@ LAYER_PARAMS = {
     "beatflash": _pp("beatflash_strength"),
     "sweep": _pp("sweep_width", "sweep_alpha"),
     "letterbox": _pp("letterbox_h"),
+    "ghost": _pp("ghost_alpha"),
+    "particles": _pp("particle_count", "particle_size"),
+    "waveform": _pp("wave_h"),
+    "dust": _pp("dust_count"),
+    "shake": _pp("shake_strength"),
+    "rgb_split": _pp("rgb_px", "rgb_strength"),
+    "glitch": _pp("glitch_bands", "glitch_amount", "glitch_rate"),
+    "zoom_punch": _pp("zoom_amount"),
 }
 
 _STATE_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "beatsync")

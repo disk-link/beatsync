@@ -251,6 +251,22 @@ struct Layers {
     sweep: bool,
     #[serde(default = "ff")]
     letterbox: bool,
+    #[serde(default = "ff")]
+    ghost: bool,
+    #[serde(default = "ff")]
+    particles: bool,
+    #[serde(default = "ff")]
+    waveform: bool,
+    #[serde(default = "ff")]
+    dust: bool,
+    #[serde(default = "ff")]
+    shake: bool,
+    #[serde(default = "ff")]
+    rgb_split: bool,
+    #[serde(default = "ff")]
+    glitch: bool,
+    #[serde(default = "ff")]
+    zoom_punch: bool,
 }
 
 fn ff() -> bool {
@@ -285,6 +301,14 @@ impl Default for Layers {
             beatflash: true,
             sweep: true,
             letterbox: false,
+            ghost: false,
+            particles: false,
+            waveform: false,
+            dust: false,
+            shake: false,
+            rgb_split: false,
+            glitch: false,
+            zoom_punch: false,
         }
     }
 }
@@ -1286,6 +1310,178 @@ include!("alt_styles.rs");
 
 // ---------- 主渲染 ----------
 
+
+// ---------- 附加特效层（v1.6.1） ----------
+
+fn shake_pixels(pm: &mut Pixmap, dx: i32, dy: i32) {
+    let w = pm.width() as i32;
+    let h = pm.height() as i32;
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let src = pm.data().to_vec();
+    let mut out = src.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (x - dx).clamp(0, w - 1) as usize;
+            let sy = (y - dy).clamp(0, h - 1) as usize;
+            let i = ((y * w + x) as usize) * 4;
+            let si = (sy * w as usize + sx) * 4;
+            out[i..i + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+    pm.data_mut().copy_from_slice(&out);
+}
+
+fn zoom_frame(pm: &mut Pixmap, scale: f32) {
+    if (scale - 1.0).abs() < 0.0005 {
+        return;
+    }
+    let w = pm.width() as i32;
+    let h = pm.height() as i32;
+    let src = pm.data().to_vec();
+    let mut out = src.clone();
+    let cx = (w as f32 - 1.0) * 0.5;
+    let cy = (h as f32 - 1.0) * 0.5;
+    let inv = 1.0 / scale;
+    for y in 0..h {
+        for x in 0..w {
+            let sx = ((x as f32 - cx) * inv + cx).round().clamp(0.0, (w - 1) as f32) as usize;
+            let sy = ((y as f32 - cy) * inv + cy).round().clamp(0.0, (h - 1) as f32) as usize;
+            let i = ((y * w + x) as usize) * 4;
+            let si = (sy * w as usize + sx) * 4;
+            out[i..i + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+    pm.data_mut().copy_from_slice(&out);
+}
+
+fn rgb_split(pm: &mut Pixmap, px: i32, strength: f32) {
+    if px <= 0 || strength <= 0.0 {
+        return;
+    }
+    let w = pm.width() as i32;
+    let h = pm.height() as i32;
+    let src = pm.data().to_vec();
+    let mut out = src.clone();
+    let mix = |o: f32, n: f32| -> u8 { (o * (1.0 - strength) + n * strength) as u8 };
+    for y in 0..h {
+        let row = (y * w) as usize;
+        for x in 0..w {
+            let xr = (x + px).clamp(0, w - 1) as usize;
+            let xb = (x - px).clamp(0, w - 1) as usize;
+            let i = (row + x as usize) * 4;
+            let jr = (row + xr) * 4;
+            let jb = (row + xb) * 4;
+            let a = src[i + 3];
+            let rr = mix(src[i] as f32, src[jr] as f32).min(a);
+            let bb = mix(src[i + 2] as f32, src[jb + 2] as f32).min(a);
+            out[i] = rr;
+            out[i + 1] = src[i + 1].min(a);
+            out[i + 2] = bb;
+        }
+    }
+    pm.data_mut().copy_from_slice(&out);
+}
+
+fn glitch_slices(pm: &mut Pixmap, frame: u32, pulse: f32, bands: i32, amt: f32, rate: f32) {
+    let w = pm.width() as i32;
+    let h = pm.height() as i32;
+    let bands = bands.max(2);
+    let bh = (h / bands).max(1);
+    if hash(frame as f64 * 0.731) as f32 > 0.35 + rate.min(0.6) * 0.5 + pulse * 0.4 {
+        return;
+    }
+    let src = pm.data().to_vec();
+    let mut out = src.clone();
+    for b in 0..bands {
+        let off = ((hash(frame as f64 * 7.7 + b as f64 * 3.1) as f32 - 0.5) * 2.0 * amt
+            * (0.4 + pulse)) as i32;
+        if off == 0 {
+            continue;
+        }
+        let y0 = b * bh;
+        let y1 = ((b + 1) * bh).min(h);
+        for y in y0..y1 {
+            let row = (y * w) as usize;
+            for x in 0..w {
+                let sx = (x + off).rem_euclid(w) as usize;
+                let i = (row + x as usize) * 4;
+                let si = (row + sx) * 4;
+                out[i..i + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+    }
+    pm.data_mut().copy_from_slice(&out);
+}
+
+fn drawn_waveform(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, accent: Rgb) {
+    let bands = p.bands.max(1) as usize;
+    let need = (frame as usize + 1) * bands;
+    if p.spec.len() < need {
+        return;
+    }
+    let row = &p.spec[frame as usize * bands..need];
+    let w = p.width as f32;
+    let h = p.height as f32;
+    let bh = pv(p, "wave_h", 110.0);
+    let gap = 4.0;
+    let bw = ((w - 40.0 - (bands as f32 - 1.0) * gap) / bands as f32).max(1.0);
+    let base = h - 14.0;
+    for i in 0..bands {
+        let v = row[i] as f32 / 255.0;
+        let hh = (v * bh).max(2.0);
+        let c = if i % 4 == 0 { accent } else { ink };
+        rect(pm, 20.0 + i as f32 * (bw + gap), base - hh, bw, hh, c, 0.80);
+    }
+}
+
+fn drawn_particles(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, accent: Rgb) {
+    let fps = p.fps.max(1.0);
+    let t = frame as f32 / fps as f32;
+    let n = pv(p, "particle_count", 18.0).clamp(2.0, 80.0) as i32;
+    let size = pv(p, "particle_size", 10.0);
+    let life = 0.9f32;
+    let w = p.width as f32;
+    let h = p.height as f32;
+    for (oi, o) in p.onsets.iter().enumerate() {
+        let ot = (o[0] / fps) as f32;
+        let age = t - ot;
+        if age < 0.0 || age > life {
+            continue;
+        }
+        let strength = (o[1] as f32).clamp(0.3, 1.0);
+        for i in 0..n {
+            let seed = oi as f64 * 17.3 + i as f64 * 3.7;
+            let ang = std::f32::consts::TAU * hash(seed) as f32;
+            let spd = (120.0 + 420.0 * hash(seed * 2.1) as f32)
+                * (0.6 + 0.5 * hash(seed * 3.7) as f32);
+            let cx = w * (0.18 + 0.64 * hash(seed * 5.3) as f32);
+            let cy = h * (0.28 + 0.40 * hash(seed * 7.1) as f32);
+            let x = cx + ang.cos() * spd * age;
+            let y = cy + ang.sin() * spd * age + 620.0 * age * age;
+            let remain = (1.0 - age / life).max(0.0);
+            let a = remain * 0.85 * strength;
+            let s = size * (0.6 + 0.9 * hash(seed * 9.9) as f32) * (1.0 - (1.0 - remain) * 0.4);
+            let c = if i % 3 == 0 { accent } else { ink };
+            rect(pm, x - s * 0.5, y - s * 0.5, s, s * 0.62, c, a);
+        }
+    }
+}
+
+fn drawn_dust(pm: &mut Pixmap, t: f32, w: f32, h: f32, ink: Rgb, count: f32) {
+    let n = count.clamp(4.0, 200.0) as i32;
+    for i in 0..n {
+        let seed = i as f64;
+        let speed = 14.0 + 26.0 * hash(seed * 1.31) as f32;
+        let x = w * (0.04 + 0.92 * hash(seed * 3.17) as f32)
+            + (t * 9.0 + hash(seed * 5.3) as f32 * 6.28).sin() * 14.0;
+        let y = (h * hash(seed * 7.7) as f32 - t * speed).rem_euclid(h);
+        let s = 2.0 + 3.0 * hash(seed * 9.1) as f32;
+        circle(pm, x, y, s, ink, 0.20 + 0.20 * hash(seed * 11.3) as f32);
+    }
+}
+
 fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let w = p.width as f32;
     let h = p.height as f32;
@@ -1494,6 +1690,39 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         vignette(&mut pm, w, h, INK, pv(p, "vignette_strength", 0.020), pv(p, "vignette_depth", 260.0));
     }
 
+    // 附加特效：波形 / 粒子 / 尘埃 / 故障 / 抖动 / 缩放 / 色差
+    if p.layers.waveform {
+        drawn_waveform(&mut pm, p, frame, ink, accent);
+    }
+    if p.layers.particles {
+        drawn_particles(&mut pm, p, frame, ink, accent);
+    }
+    if p.layers.dust {
+        drawn_dust(&mut pm, t_raw as f32, w, h, ink, pv(p, "dust_count", 36.0));
+    }
+    if p.layers.glitch {
+        glitch_slices(
+            &mut pm,
+            frame,
+            pulse,
+            pv(p, "glitch_bands", 7.0) as i32,
+            pv(p, "glitch_amount", 26.0),
+            pv(p, "glitch_rate", 0.55),
+        );
+    }
+    if p.layers.shake && pulse > 0.05 {
+        let amp = pv(p, "shake_strength", 10.0) * pulse;
+        let dx = (hash(frame as f64 * 1.7) as f32 - 0.5) * 2.0 * amp;
+        let dy = (hash(frame as f64 * 2.3) as f32 - 0.5) * 2.0 * amp;
+        shake_pixels(&mut pm, dx.round() as i32, dy.round() as i32);
+    }
+    if p.layers.zoom_punch {
+        zoom_frame(&mut pm, 1.0 + pv(p, "zoom_amount", 0.025) * pulse);
+    }
+    if p.layers.rgb_split {
+        rgb_split(&mut pm, pv(p, "rgb_px", 5.0) as i32, pv(p, "rgb_strength", 0.85));
+    }
+
     // 四角小字 + 四角 L
     if p.layers.labels {
         if lay == Lay::Bauhaus {
@@ -1627,6 +1856,20 @@ fn toss_place(pm: &mut Pixmap, p: &Project, idx: f64, u: f32, ink: Rgb, pap: Rgb
         _ => 72.0,
     } * sc * pv(p, "toss_size", 1.0);
     shape(pm, kind, x, y, size, spin, ink, 1.0, pap, 6.0);
+    // 拖影：同一抛掷物的前两帧位置淡淡叠一层
+    if p.layers.ghost {
+        let ga = pv(p, "ghost_alpha", 0.18);
+        for gi in 1..=2 {
+            let uu = u - 0.11 * gi as f32;
+            if uu <= 0.0 {
+                continue;
+            }
+            let yy = y0 - 4.0 * rise * uu * (1.0 - uu);
+            let xx = x0 + (hash(seed * 4.7) as f32 - 0.5) * 260.0 * uu;
+            let sp = std::f32::consts::TAU * (hash(seed * 5.9) as f32 * 0.8 + uu * 0.8);
+            shape(pm, kind, xx, yy, size * 0.92, sp, ink, ga / gi as f32, pap, 0.0);
+        }
+    }
 }
 
 fn draw_toss(pm: &mut Pixmap, p: &Project, frame: u32, ink: Rgb, pap: Rgb) {
