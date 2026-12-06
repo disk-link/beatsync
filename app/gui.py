@@ -31,7 +31,7 @@ import project_builder as pb
 import project_io as pio
 from export_dialog import ExportDialog
 
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -228,6 +228,17 @@ class ExportThread(QThread):
         self.end_sec = end_sec
         self.style = style
         self.ffmpeg = FFMPEG
+        self._proc = None
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+        p = self._proc
+        if p is not None and p.poll() is None:
+            try:
+                p.terminate()
+            except OSError:
+                pass
 
     def run(self):
         import shutil
@@ -328,7 +339,11 @@ class ExportThread(QThread):
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                         bufsize=1,
                     )
+                    self._proc = p
                     for line in p.stdout:
+                        if self._cancel:
+                            p.terminate()
+                            break
                         line = line.rstrip("\n")
                         lf.write(line + "\n")
                         if line.startswith("FRAME "):
@@ -339,7 +354,17 @@ class ExportThread(QThread):
                             lines.append(line.strip())
                             self.log.emit(line.strip())
                     code = p.wait()
+                    self._proc = None
                     lf.write(f"\nexit code: {code}\n")
+                    if self._cancel:
+                        try:
+                            if os.path.exists(target) and os.path.getsize(target) == 0:
+                                os.remove(target)
+                        except OSError:
+                            pass
+                        self.log.emit("已取消导出")
+                        self.fail.emit("已取消导出")
+                        return
                 if code == 0:
                     self.done.emit(target)
                     return
@@ -1810,12 +1835,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "还没分析完", "等分析完成再导出")
             return
         if self.export_thread and self.export_thread.isRunning():
+            self.export_thread.cancel()
+            self.lbl_status.setText("正在取消导出…")
             return
         dlg = ExportDialog(self.analysis.duration, _default_export_path(), self.current_time(), self)
         if not dlg.exec() or not dlg.jobs:
             return
         self._export_queue = list(dlg.jobs)
-        self.btn_export.setEnabled(False)
+        self.btn_export.setText("取消导出")
         self.progress.setVisible(True)
         self.progress.setRange(0, 100)
         self._start_next_export()
@@ -1855,14 +1882,25 @@ class MainWindow(QMainWindow):
             self._start_next_export()
             return
         self.progress.setVisible(False)
-        self.btn_export.setEnabled(True)
+        self.btn_export.setText("导出视频")
         QMessageBox.information(self, "导出完成", path)
 
     def on_export_fail(self, err):
-        self._export_queue = []
         self.progress.setVisible(False)
-        self.btn_export.setEnabled(True)
+        self.btn_export.setText("导出视频")
         self.lbl_status.setText("导出失败: " + err)
+        left = len(self._export_queue)
+        if left:
+            keep = QMessageBox.question(
+                self, "导出失败",
+                err + f"\n\n队列里还剩 {left} 个任务，要继续导出吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if keep == QMessageBox.StandardButton.Yes:
+                self._start_next_export()
+                return
+        self._export_queue = []
         QMessageBox.critical(self, "导出失败", err)
 
 
@@ -1906,8 +1944,25 @@ def main():
         print("written:", out)
         QMessageBox.information(None, "beatsync 自检", text + "\n\n已写入：\n" + out)
         return 0
-    app = QApplication(sys.argv)
-    args = [a for a in sys.argv[1:]]
+    raw_args = list(sys.argv[1:])
+    style = None
+    if "--style" in raw_args:
+        k = raw_args.index("--style")
+        if k + 1 < len(raw_args):
+            style = raw_args[k + 1]
+    # --style 会和 Qt 自己的 -style 冲突：建 QApplication 前先剔掉
+    qt_args = [sys.argv[0]]
+    skip = False
+    for a in raw_args:
+        if skip:
+            skip = False
+            continue
+        if a == "--style":
+            skip = True
+            continue
+        qt_args.append(a)
+    app = QApplication(qt_args)
+    args = raw_args
     shot = None
     at = None
     audio = None
@@ -1924,6 +1979,16 @@ def main():
             i += 2
         else:
             i += 1
+    start_sec = None
+    end_sec = None
+    if "--start" in args:
+        k = args.index("--start")
+        if k + 1 < len(args):
+            start_sec = float(args[k + 1])
+    if "--end" in args:
+        k = args.index("--end")
+        if k + 1 < len(args):
+            end_sec = float(args[k + 1])
     export = None
     if "--export" in args:
         k = args.index("--export")
@@ -1938,7 +2003,8 @@ def main():
             return 2
         a = Analysis(target_audio)
         th = ExportThread(target_audio, a, os.path.abspath(export),
-                          layers=None, params=None, lyrics=None)
+                          layers=None, params=None, lyrics=None,
+                          start_sec=start_sec, end_sec=end_sec, style=style)
         res = {"ok": None, "err": None}
         th.done.connect(lambda path: res.update(ok=path))
         th.fail.connect(lambda msg: res.update(err=msg))

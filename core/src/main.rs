@@ -1389,7 +1389,7 @@ fn glitch_slices(pm: &mut Pixmap, frame: u32, pulse: f32, bands: i32, amt: f32, 
     let h = pm.height() as i32;
     let bands = bands.max(2);
     let bh = (h / bands).max(1);
-    if hash(frame as f64 * 0.731) as f32 > 0.35 + rate.min(0.6) * 0.5 + pulse * 0.4 {
+    if hash(frame as f64 * 0.731) as f32 > 0.35 + rate.clamp(0.0, 1.0) * 0.5 + pulse * 0.4 {
         return;
     }
     let src = pm.data().to_vec();
@@ -1706,7 +1706,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
             frame,
             pulse,
             pv(p, "glitch_bands", 7.0) as i32,
-            pv(p, "glitch_amount", 26.0),
+            pv(p, "glitch_amount", 26.0) * rs(),
             pv(p, "glitch_rate", 0.55),
         );
     }
@@ -1714,13 +1714,21 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         let amp = pv(p, "shake_strength", 10.0) * pulse;
         let dx = (hash(frame as f64 * 1.7) as f32 - 0.5) * 2.0 * amp;
         let dy = (hash(frame as f64 * 2.3) as f32 - 0.5) * 2.0 * amp;
-        shake_pixels(&mut pm, dx.round() as i32, dy.round() as i32);
+        shake_pixels(
+            &mut pm,
+            (dx * rs()).round() as i32,
+            (dy * rs()).round() as i32,
+        );
     }
     if p.layers.zoom_punch {
         zoom_frame(&mut pm, 1.0 + pv(p, "zoom_amount", 0.025) * pulse);
     }
     if p.layers.rgb_split {
-        rgb_split(&mut pm, pv(p, "rgb_px", 5.0) as i32, pv(p, "rgb_strength", 0.85));
+        rgb_split(
+            &mut pm,
+            (pv(p, "rgb_px", 5.0) * rs()).round() as i32,
+            pv(p, "rgb_strength", 0.85),
+        );
     }
 
     // 四角小字 + 四角 L
