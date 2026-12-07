@@ -14,11 +14,13 @@ A beat-synced music-video generator: drop in an audio file, get an editor with a
 
 - Beat analysis (BPM / phase / onset envelope / spectrum), waveform with beat grid, live preview rendered by the same Rust core that exports the final video.
 - Lyrics: built-in demo lyrics, `.lrc` / plain text import, or **auto-fetch from NetEase Cloud Music** (search, pick a version, translation lines included).
-- 9 visual styles — **Bauhaus**, **Neon**, **Acid**, **Mono**, **Tape**, **VHS**, **HUD**, **Zine**, **Minimal** — switching changes the whole layout (background, title, lyric treatment, corner furniture), not just the palette.
+- **8 layouts** — Bauhaus, VHS, HUD, Zine, Minimal, Swiss, Editorial, Brutal — changing the layout changes the whole composition; **11 palettes** (classic, neon, acid, mono, tape, sunset, forest, ice, candy, auto, custom) only change colors. Custom palettes support cover-derived colors and 2–4 stop gradients.
 - 29 toggleable layers and ~40 parameters: radial spectrum, beat rings, ray bursts, tossed shapes, grain, hatch, vignette, scanlines, halftone, letterbox, impact rings, flash, light sweep…
 - 8 extra effects: toss ghost trails, beat bursts, bottom waveform, floating dust, camera shake, RGB split, glitch slices, beat zoom. Most of them can **trigger adaptively on the beat envelope**.
 - Export: whole song or a time range, with a queue; parallel rendering (`--jobs`) and tunable x264 settings.
-- Project files (`.bsproj`), BPM/phase manual correction, single-file Windows build.
+- Cover layer (independent toggle + scale/opacity/offset), per-section layout/palette/layers overrides, word-level lyric highlight, undo/redo, presets with thumbnails, drag & drop, recent projects.
+- Export mp4 (H.264/HEVC, CRF/preset), gif, or PNG sequence; range + queue + cancel.
+- Project files (`.bsproj`), pytest tests, single-file exe + onedir portable zip.
 
 ## Screenshots
 
