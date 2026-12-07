@@ -3,7 +3,6 @@
 输出统一成 [{"t": 秒, "en": 主歌词, "zh": 中文或 ""}]，直接喂给 Rust 核心的
 Project.lyrics；核心只按 t 取当前句，其余字段为空也安全。
 """
-import os
 import re
 
 TS = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?(?:-\d+)?\]")

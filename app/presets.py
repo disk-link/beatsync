@@ -53,6 +53,24 @@ BUILTIN = [
         "params": {"shake_strength": 14, "zoom_amount": 0.028, "rgb_px": 6, "rgb_strength": 0.9,
                    "particle_count": 28, "glitch_amount": 24},
     },
+    {
+        "name": "录像带 · 夜色霓虹",
+        "style": "vhs", "palette": "neon",
+        "layers": {"scanlines": True, "grain": True, "glitch": True, "rain": True, "vignette": True},
+        "params": {"scanline_gap": 4, "scanline_alpha": 0.16, "glitch_amount": 20, "rain_count": 70},
+    },
+    {
+        "name": "拼贴 · 磁带胶片",
+        "style": "zine", "palette": "tape",
+        "layers": {"halftone_wash": True, "dust": True, "grain": True, "letterbox": True},
+        "params": {"grain_strength": 1.2, "halftone_dot": 1.15},
+    },
+    {
+        "name": "极简 · 黑白字幕",
+        "style": "minimal", "palette": "mono",
+        "layers": {"vignette": False, "hatch": False, "grain": True},
+        "params": {"lyric_scale": 1.12, "label_size": 24},
+    },
 ]
 
 
@@ -80,3 +98,13 @@ def save_custom(items):
 
 def all_presets():
     return [dict(p, _builtin=True) for p in BUILTIN] + [dict(p, _builtin=False) for p in load_custom()]
+
+
+# 预设菜单缩略图用的四色（与核心里的配色一致；未知配色回落到经典）
+PALETTE_HEX = {
+    "classic": ("#F1E9DA", "#111111", "#E03C31"),
+    "neon": ("#120A26", "#F7F3E8", "#22E0FF"),
+    "acid": ("#0A0A0A", "#F7F3E8", "#C7F000"),
+    "mono": ("#F4F4F0", "#0E0E0E", "#8A8A8A"),
+    "tape": ("#F0E2BE", "#6B4A2F", "#D9622B"),
+}

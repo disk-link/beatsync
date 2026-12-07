@@ -15,7 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::sync::OnceLock;
 use std::process::{Command, Stdio};
-use tiny_skia::{BlendMode, Color, FilterQuality, FillRule, LineCap, Paint, PathBuilder, Pattern, Pixmap, SpreadMode, Stroke, Transform};
+use tiny_skia::{BlendMode, Color, FilterQuality, FillRule, IntSize, LineCap, Paint, PathBuilder, Pattern, Pixmap, PixmapPaint, SpreadMode, Stroke, Transform};
 
 type Rgb = (u8, u8, u8);
 
@@ -51,6 +51,22 @@ const MONO_BLACK: Rgb = (0x0E, 0x0E, 0x0E);
 const MONO_GREY: Rgb = (0x8C, 0x8C, 0x88);
 const MONO_LIGHT: Rgb = (0xD9, 0xD9, 0xD3);
 
+const SUNSET_DUSK: Rgb = (0x2B, 0x1B, 0x3D);
+const SUNSET_CREAM: Rgb = (0xFF, 0xE8, 0xD6);
+const SUNSET_CORAL: Rgb = (0xFF, 0x6B, 0x4A);
+const SUNSET_GOLD: Rgb = (0xFF, 0xC1, 0x45);
+const FOREST_NIGHT: Rgb = (0x0E, 0x1A, 0x14);
+const FOREST_MOSS: Rgb = (0xC7, 0xD8, 0xB4);
+const FOREST_FERN: Rgb = (0x3E, 0x7C, 0x4F);
+const FOREST_BARK: Rgb = (0x8A, 0x5A, 0x2B);
+const ICE_DEEP: Rgb = (0x06, 0x18, 0x26);
+const ICE_WHITE: Rgb = (0xEA, 0xF6, 0xFF);
+const ICE_CYAN: Rgb = (0x6F, 0xD3, 0xFF);
+const ICE_BLUE: Rgb = (0x1C, 0x6F, 0xD8);
+const CANDY_NAVY: Rgb = (0x1A, 0x10, 0x33);
+const CANDY_PINK: Rgb = (0xFF, 0x7A, 0xB6);
+const CANDY_MINT: Rgb = (0x7F, 0xF0, 0xD0);
+const CANDY_YELLOW: Rgb = (0xFF, 0xE0, 0x66);
 const TAPE_PAPER: Rgb = (0xEF, 0xDF, 0xBA);
 const TAPE_BROWN: Rgb = (0x5E, 0x3F, 0x28);
 const TAPE_ORANGE: Rgb = (0xD2, 0x5A, 0x26);
@@ -89,6 +105,9 @@ enum Lay {
     Hud,
     Zine,
     Minimal,
+    Swiss,
+    Editorial,
+    Brutal,
 }
 
 fn lay_of(style: &str) -> Lay {
@@ -97,11 +116,45 @@ fn lay_of(style: &str) -> Lay {
         "hud" => Lay::Hud,
         "zine" => Lay::Zine,
         "minimal" => Lay::Minimal,
+        "swiss" => Lay::Swiss,
+        "editorial" => Lay::Editorial,
+        "brutal" => Lay::Brutal,
         _ => Lay::Bauhaus,
     }
 }
 
-fn palette_schemes(pal: &str) -> [(Rgb, Rgb, Rgb); 5] {
+fn hex_rgb(s: &str) -> Option<Rgb> {
+    let t = s.trim().trim_start_matches('#');
+    if t.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&t[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&t[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&t[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// 自定义配色：[纸色, 墨色, 强调色, 次强调色] -> 5 组轮换
+fn custom_palette(cols: &[String]) -> [(Rgb, Rgb, Rgb); 5] {
+    let defaults = ["#F1E9DA", "#111111", "#E03C31", "#F2B705"];
+    let mut c = [PAPER, INK, RED, YEL];
+    for i in 0..4 {
+        let raw = cols.get(i).map(String::as_str).unwrap_or(defaults[i]);
+        if let Some(rgb) = hex_rgb(raw) {
+            c[i] = rgb;
+        }
+    }
+    let [paper, ink, accent, accent2] = c;
+    [
+        (paper, ink, accent),
+        (ink, paper, accent),
+        (accent, paper, ink),
+        (accent2, ink, paper),
+        (paper, ink, accent2),
+    ]
+}
+
+fn palette_schemes(pal: &str, custom: &[String]) -> [(Rgb, Rgb, Rgb); 5] {
     match pal {
         "neon" => [
             (NEON_DARK, NEON_PAPER, NEON_CYAN),
@@ -159,6 +212,35 @@ fn palette_schemes(pal: &str) -> [(Rgb, Rgb, Rgb); 5] {
             (TAPE_GREEN, TAPE_CREAM, TAPE_ORANGE),
             (TAPE_PAPER, TAPE_GREEN, TAPE_BROWN),
         ],
+        "sunset" => [
+            (SUNSET_DUSK, SUNSET_CREAM, SUNSET_CORAL),
+            (SUNSET_CREAM, SUNSET_DUSK, SUNSET_GOLD),
+            (SUNSET_CORAL, SUNSET_CREAM, SUNSET_DUSK),
+            (SUNSET_GOLD, SUNSET_DUSK, SUNSET_CREAM),
+            (SUNSET_CREAM, SUNSET_CORAL, SUNSET_DUSK),
+        ],
+        "forest" => [
+            (FOREST_NIGHT, FOREST_MOSS, FOREST_FERN),
+            (FOREST_MOSS, FOREST_NIGHT, FOREST_BARK),
+            (FOREST_FERN, FOREST_MOSS, FOREST_NIGHT),
+            (FOREST_BARK, FOREST_NIGHT, FOREST_MOSS),
+            (FOREST_MOSS, FOREST_FERN, FOREST_NIGHT),
+        ],
+        "ice" => [
+            (ICE_DEEP, ICE_WHITE, ICE_CYAN),
+            (ICE_WHITE, ICE_DEEP, ICE_BLUE),
+            (ICE_CYAN, ICE_WHITE, ICE_DEEP),
+            (ICE_BLUE, ICE_DEEP, ICE_WHITE),
+            (ICE_WHITE, ICE_CYAN, ICE_DEEP),
+        ],
+        "candy" => [
+            (CANDY_NAVY, CANDY_PINK, CANDY_MINT),
+            (CANDY_PINK, CANDY_NAVY, CANDY_YELLOW),
+            (CANDY_MINT, CANDY_NAVY, CANDY_PINK),
+            (CANDY_YELLOW, CANDY_NAVY, CANDY_MINT),
+            (CANDY_NAVY, CANDY_MINT, CANDY_PINK),
+        ],
+        "custom" => custom_palette(custom),
         _ => SCHEMES,
     }
 }
@@ -171,6 +253,11 @@ fn palette_of(style: &str, pal: Option<&str>) -> &'static str {
         "acid" => "acid",
         "mono" => "mono",
         "tape" => "tape",
+        "sunset" => "sunset",
+        "forest" => "forest",
+        "ice" => "ice",
+        "candy" => "candy",
+        "custom" => "custom",
         "vhs" => "vhs",
         "hud" => "hud",
         "zine" => "zine",
@@ -191,14 +278,22 @@ fn palette_of(style: &str, pal: Option<&str>) -> &'static str {
 
 /// 背景变体重映射：不同配色有各自顺眼的 6 种底
 fn bg_variant(pal: &str, bi: usize) -> usize {
-    let order: [usize; 6] = match pal {
-        "neon" => [3, 2, 5, 4, 0, 1],
-        "acid" => [1, 4, 0, 2, 3, 5],
-        "mono" => [0, 5, 2, 0, 3, 5],
-        "tape" => [4, 1, 5, 0, 2, 3],
-        _ => [0, 1, 2, 3, 4, 5],
+    let order: [usize; 10] = match pal {
+        "neon" => [3, 2, 5, 4, 0, 1, 7, 8, 9, 6],
+        "acid" => [1, 4, 0, 2, 3, 5, 8, 6, 9, 7],
+        "mono" => [0, 5, 2, 0, 3, 5, 7, 9, 6, 8],
+        "tape" => [4, 1, 5, 0, 2, 3, 6, 9, 7, 8],
+        "vhs" => [0, 1, 2, 3, 4, 5, 8, 7, 9, 6],
+        "hud" => [5, 0, 1, 2, 3, 4, 9, 6, 8, 7],
+        "zine" => [2, 3, 0, 4, 1, 5, 7, 9, 6, 8],
+        "minimal" => [0, 1, 2, 3, 4, 5, 6, 8, 9, 7],
+        "sunset" => [4, 2, 1, 3, 0, 5, 8, 7, 6, 9],
+        "forest" => [3, 0, 2, 1, 4, 5, 9, 6, 8, 7],
+        "ice" => [2, 4, 0, 3, 1, 5, 7, 8, 6, 9],
+        "candy" => [1, 3, 2, 4, 0, 5, 8, 9, 7, 6],
+        _ => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     };
-    order[bi.rem_euclid(6)]
+    order[bi.rem_euclid(10)]
 }
 
 // 片尾压黑的起点由工程时长决定（以前写死 119.4s，换歌后长歌从 2 分钟起就全黑）
@@ -293,6 +388,14 @@ struct Layers {
     glitch: bool,
     #[serde(default = "ff")]
     zoom_punch: bool,
+    #[serde(default = "ff")]
+    bokeh: bool,
+    #[serde(default = "ff")]
+    tracking: bool,
+    #[serde(default = "ff")]
+    rain: bool,
+    #[serde(default = "tl")]
+    cover: bool,
 }
 
 fn ff() -> bool {
@@ -335,6 +438,10 @@ impl Default for Layers {
             rgb_split: false,
             glitch: false,
             zoom_punch: false,
+            bokeh: false,
+            tracking: false,
+            rain: false,
+            cover: true,
         }
     }
 }
@@ -346,6 +453,17 @@ struct Section {
     style: Option<String>,
     #[serde(default)]
     palette: Option<String>,
+    /// 该段自己的图层开关；None/缺省 = 跟随全局
+    #[serde(default)]
+    layers: Option<Layers>,
+}
+
+/// Python 侧预乘好的原始 RGBA 封面（用于片头背景）。
+#[derive(Deserialize, Clone)]
+struct Cover {
+    path: String,
+    w: u32,
+    h: u32,
 }
 
 #[derive(Deserialize, Clone)]
@@ -383,12 +501,29 @@ struct Project {
     title: Option<String>,
     #[serde(default)]
     artist: Option<String>,
+    /// 专辑名（网易云同步后可填到四角）
+    #[serde(default)]
+    album: Option<String>,
+    /// 年份（网易云同步后可填到四角）
+    #[serde(default)]
+    year: Option<String>,
+    /// 自定义配色：纸/墨/强调/次强调（#RRGGBB），palette=custom 时生效
+    #[serde(default)]
+    palette_colors: Option<Vec<String>>,
+    /// 自定义配色的多阶渐变（空 = 纯色）；角度 0=左→右，90=上→下
+    #[serde(default)]
+    gradient_stops: Vec<String>,
+    #[serde(default)]
+    gradient_angle: f32,
     /// 版式风格（bauhaus / vhs / hud / zine / minimal），缺省=包豪斯
     #[serde(default)]
     style: Option<String>,
     /// 配色（classic / neon / acid / mono / tape），缺省=跟随风格
     #[serde(default)]
     palette: Option<String>,
+    /// 片头封面（Python 侧转换好的 RGBA 文件）
+    #[serde(default)]
+    cover: Option<Cover>,
     /// 分段分镜：从 start 秒起切换版式/配色（空=整片统一）
     #[serde(default)]
     sections: Vec<Section>,
@@ -431,6 +566,48 @@ fn rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgb, a: f32) {
         pm.fill_rect(r, &p, Transform::identity(), None);
     }
 }
+
+/// 线性多阶渐变背景（自定义配色的 gradient_stops）
+fn fill_gradient(pm: &mut Pixmap, w: f32, h: f32, cols: &[String], angle_deg: f32) -> bool {
+    let mut stops: Vec<tiny_skia::GradientStop> = Vec::new();
+    let n = cols.len().min(8);
+    if n < 2 {
+        return false;
+    }
+    for i in 0..n {
+        if let Some(rgb) = hex_rgb(&cols[i]) {
+            let off = i as f32 / (n - 1) as f32;
+            stops.push(tiny_skia::GradientStop::new(
+                off,
+                tiny_skia::Color::from_rgba8(rgb.0, rgb.1, rgb.2, 255),
+            ));
+        }
+    }
+    if stops.len() < 2 {
+        return false;
+    }
+    let a = angle_deg.to_radians();
+    let (dx, dy) = (a.cos(), a.sin());
+    let half = (w * dx.abs() + h * dy.abs()) * 0.5;
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let p0 = tiny_skia::Point::from_xy(cx - dx * half, cy - dy * half);
+    let p1 = tiny_skia::Point::from_xy(cx + dx * half, cy + dy * half);
+    let shader = match tiny_skia::LinearGradient::new(
+        p0, p1, stops, tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity(),
+    ) {
+        Some(s) => s,
+        None => return false,
+    };
+    let mut paint = tiny_skia::Paint::default();
+    paint.shader = shader;
+    if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, w, h) {
+        pm.fill_rect(r, &paint, tiny_skia::Transform::identity(), None);
+        return true;
+    }
+    false
+}
+
 
 fn line(pm: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgb, a: f32) {
     let k = rs();
@@ -1036,6 +1213,42 @@ fn spectrum(pm: &mut Pixmap, p: &Project, gf: f64, w: f32, h: f32, accent: Rgb) 
     }
 }
 
+/// 高亮前缀的字符数：逐词模式按整词边界取，逐字模式按宽度比例取。
+fn highlight_chars(text: &str, prog: f32, lw: f32, by_word: bool, anton: &Text, size: f32) -> usize {
+    let p = prog.clamp(0.0, 1.0);
+    if by_word {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if words.is_empty() {
+            return 0;
+        }
+        let k = ((p * words.len() as f32) as usize).min(words.len());
+        let mut n = 0usize;
+        for (i, w) in words.iter().enumerate().take(k) {
+            n += w.chars().count();
+            if i + 1 < k {
+                n += 1; // 空格
+            }
+        }
+        n
+    } else {
+        let mut n = 0usize;
+        let mut wsum = 0.0f32;
+        for ch in text.chars() {
+            let adv = {
+                use ab_glyph::ScaleFont;
+                let f = anton.font.as_scaled(PxScale::from(size));
+                f.h_advance(f.glyph_id(ch))
+            };
+            if wsum + adv > p * lw {
+                break;
+            }
+            n += 1;
+            wsum += adv;
+        }
+        n
+    }
+}
+
 fn draw_lyric_body(
     pm: &mut Pixmap,
     p: &Project,
@@ -1134,7 +1347,20 @@ fn draw_lyric_body(
     let treatment = if total_chars > 32 && treatment_raw == 0 { 4 } else { treatment_raw };
 
     let cx = w / 2.0;
-    let cy = h / 2.0;
+    // 布局守卫：长歌词/多行时把文字块限制在安全区内，避免压住四角小字与角标
+    let block_h = lines.len() as f32 * lh + size * 0.4;
+    let guard_on = pv(p, "layout_guard", 1.0) >= 0.5;
+    let top_safe = h * 0.10;
+    let bot_safe = h * 0.84;
+    let mut cy = h / 2.0;
+    if guard_on {
+        if cy - block_h * 0.5 < top_safe {
+            cy = top_safe + block_h * 0.5;
+        }
+        if cy + block_h * 0.5 > bot_safe {
+            cy = bot_safe - block_h * 0.5;
+        }
+    }
     let mut max_text_w = 0.0f32;
     for l in &lines {
         max_text_w = max_text_w.max(anton.width(size, l));
@@ -1172,6 +1398,20 @@ fn draw_lyric_body(
             }
             _ => {
                 // treatment 0：逐字砸进
+                let by_word = pv(p, "lyric_by_word", 1.0) >= 0.5;
+                let kara_on = pv(p, "lyric_karaoke", 0.0) >= 0.5;
+                let hl_n = if kara_on {
+                    let next_t = p
+                        .lyrics
+                        .get(idx as usize + 1)
+                        .map(|l| l.t)
+                        .unwrap_or(line.t + 2.5);
+                    let dur = (next_t - line.t).clamp(0.6, 8.0);
+                    let prog = ((line_age / dur) as f32).clamp(0.0, 1.0);
+                    highlight_chars(l, prog, anton.width(size, l), by_word, anton, size)
+                } else {
+                    0
+                };
                 let mut caret = bx;
                 let mut gi = 0usize;
                 for ch in l.chars() {
@@ -1186,7 +1426,8 @@ fn draw_lyric_body(
                         let in3 = pr * pr * pr;
                         let sc = 1.0 + 0.55 * (1.0 - in3);
                         let rot = if gi % 2 == 0 { -1.0 } else { 1.0 } * 9.0f32.to_radians() * (1.0 - in3);
-                        anton.draw_char_xf(pm, caret, by, size, ch, sc, rot, ink, 1.0);
+                        let c = if gi < hl_n { accent } else { ink };
+                        anton.draw_char_xf(pm, caret, by, size, ch, sc, rot, c, 1.0);
                     }
                     caret += adv + size * 0.04;
                     gi += 1;
@@ -1196,7 +1437,7 @@ fn draw_lyric_body(
     }
 
     // 逐字高亮（karaoke）：按行时长把已唱部分用 accent 覆盖
-    if pv(p, "lyric_karaoke", 0.0) >= 0.5 && treatment != 0 && treatment != 1 {
+    if pv(p, "lyric_karaoke", 0.0) >= 0.5 && treatment != 1 {
         let next_t = p
             .lyrics
             .get(idx as usize + 1)
@@ -1204,24 +1445,13 @@ fn draw_lyric_body(
             .unwrap_or(line.t + 2.5);
         let dur = (next_t - line.t).clamp(0.6, 8.0);
         let prog = ((line_age / dur) as f32).clamp(0.0, 1.0);
+        let by_word = pv(p, "lyric_by_word", 1.0) >= 0.5;
         for (li, l) in lines.iter().enumerate() {
             let lw = anton.width(size, l);
             let bx = cx - lw / 2.0;
             let by = text_top + size * 0.78 + li as f32 * lh;
-            let mut prefix = String::new();
-            let mut wsum = 0.0f32;
-            for ch in l.chars() {
-                let adv = {
-                    use ab_glyph::ScaleFont;
-                    let f = anton.font.as_scaled(PxScale::from(size));
-                    f.h_advance(f.glyph_id(ch))
-                };
-                if wsum + adv > prog * lw {
-                    break;
-                }
-                prefix.push(ch);
-                wsum += adv;
-            }
+            let n = highlight_chars(l, prog, lw, by_word, anton, size);
+            let prefix: String = l.chars().take(n).collect();
             if !prefix.is_empty() {
                 let hl = if treatment == 1 { bg } else { accent };
                 anton.draw_tracked_mode(pm, bx, by, size, 0.005, &prefix, hl, 1.0, false);
@@ -1360,11 +1590,22 @@ fn draw_labels(pm: &mut Pixmap, fonts: &Fonts, w: f32, h: f32, ink: Rgb, p: &Pro
             .clone()
             .unwrap_or_default()
             .to_uppercase();
+        let album = p.album.clone().unwrap_or_default();
+        let year = p.year.clone().unwrap_or_default();
+        let corner_br = if !album.is_empty() && !year.is_empty() {
+            format!("{} · {}", album, year)
+        } else if !album.is_empty() {
+            album
+        } else if !year.is_empty() {
+            format!("{} · {:02}:{:02}", year, mm, ss)
+        } else {
+            format!("{:02}:{:02}", mm, ss)
+        };
         let texts: [(String, usize); 4] = [
             (title, 0),
             (artist, 1),
             (format!("{:.0} BPM · 4/4 · {:.0}FPS", p.bpm, p.fps), 2),
-            (format!("{:02}:{:02}", mm, ss), 3),
+            (corner_br, 3),
         ];
         for (s, i) in &texts {
             let s = s.as_str();
@@ -1598,6 +1839,33 @@ fn drawn_dust(pm: &mut Pixmap, t: f32, w: f32, h: f32, ink: Rgb, count: f32) {
     }
 }
 
+fn load_cover(c: &Cover) -> Option<Pixmap> {
+    let data = std::fs::read(&c.path).ok()?;
+    let n = (c.w as usize) * (c.h as usize) * 4;
+    if data.len() != n {
+        return None;
+    }
+    Pixmap::from_vec(data, IntSize::from_wh(c.w, c.h).unwrap())
+}
+
+/// 封面层：占画面 `scale` 比例（1=铺满），按比例裁切居中，可平移/半透明。
+fn draw_cover_bg(pm: &mut Pixmap, w: f32, h: f32, src: &Pixmap, scale: f32, alpha: f32, ox: f32, oy: f32) {
+    let sw = src.width() as f32;
+    let sh = src.height() as f32;
+    if sw <= 0.0 || sh <= 0.0 {
+        return;
+    }
+    let s = scale.clamp(0.15, 1.6);
+    let k = ((w * s) / sw).max((h * s) / sh);
+    let dw = sw * k;
+    let dh = sh * k;
+    let dx = (w - dw) * 0.5 + ox * w;
+    let dy = (h - dh) * 0.5 + oy * h;
+    let ts = Transform::from_scale(k, k).post_translate(dx, dy);
+    let paint = PixmapPaint { opacity: alpha.clamp(0.0, 1.0), ..PixmapPaint::default() };
+    pm.draw_pixmap(0, 0, src.as_ref(), &paint, ts, None);
+}
+
 fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let w = p.width as f32;
     let h = p.height as f32;
@@ -1615,38 +1883,63 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let beat = beat_at(p, t_raw);
     let bar = (beat / 4.0).floor() as i64;
     let bar_local = (beat - bar as f64 * 4.0) as f32;
-    let mut style_owned = p.style.clone().unwrap_or_else(|| "bauhaus".to_string());
-    let mut palette_owned = p.palette.clone();
+    let global_style = p.style.clone().unwrap_or_else(|| "bauhaus".to_string());
+    let global_palette = p.palette.clone();
+    // 取「当前时间所在的最后一段」，段内空字段=跟随全局（而不是继承上一段）。
+    // 之前的写法是逐段累加覆盖，导致后面的「跟随全局」清不掉前面的配色。
+    let mut cur_sec = None;
     for sec in &p.sections {
-        if t_raw + 1e-9 >= sec.start {
-            if let Some(st) = &sec.style {
-                if !st.is_empty() {
-                    style_owned = st.clone();
-                }
-            }
-            if let Some(pl) = &sec.palette {
-                if !pl.is_empty() {
-                    palette_owned = Some(pl.clone());
-                }
-            }
+        if t_raw + 1e-9 >= sec.start && cur_sec.map_or(true, |s: &Section| sec.start >= s.start) {
+            cur_sec = Some(sec);
         }
     }
+    let style_owned = match cur_sec.and_then(|s| s.style.as_ref()) {
+        Some(st) if !st.is_empty() => st.clone(),
+        _ => global_style,
+    };
+    let palette_owned = match cur_sec.and_then(|s| s.palette.as_ref()) {
+        Some(pl) if !pl.is_empty() => Some(pl.clone()),
+        _ => global_palette,
+    };
     let style = style_owned.as_str();
     let pal = palette_of(style, palette_owned.as_deref());
-    let bi = bg_variant(pal, bar.rem_euclid(6) as usize);
-    let (bg, ink, accent) = palette_schemes(pal)[bar.rem_euclid(5) as usize];
+    let bi = bg_variant(pal, bar.rem_euclid(10) as usize);
+        let custom_cols = p.palette_colors.clone().unwrap_or_default();
+    let (bg, ink, accent) = palette_schemes(pal, &custom_cols)[bar.rem_euclid(5) as usize];
     let lay = lay_of(style);
+    let ly = match cur_sec.and_then(|s| s.layers.as_ref()) {
+        Some(l) => l.clone(),
+        None => p.layers.clone(),
+    };
     let pulse = onset_pulse(p, gf);
     let beat_frames = (per * p.fps) as f32;
     let beat_local2 = ((beat - beat.floor()) * per * p.fps) as f32;
 
-    rect(&mut pm, 0.0, 0.0, w, h, bg, 1.0);
-    if p.layers.spectrum {
+    let mut bg_done = false;
+    if pal == "custom" && pv(&p, "gradient_on", 1.0) >= 0.5 && p.gradient_stops.len() >= 2 {
+        bg_done = fill_gradient(&mut pm, w, h, &p.gradient_stops, p.gradient_angle);
+    }
+    if !bg_done {
+        rect(&mut pm, 0.0, 0.0, w, h, bg, 1.0);
+    }
+    // 封面层（独立图层：大小/透明度/偏移可调，不再绑定片头）
+    if ly.cover {
+        if let Some(cv) = &p.cover {
+            if let Some(src) = load_cover(cv) {
+                draw_cover_bg(
+                    &mut pm, w, h, &src,
+                    pv(p, "cover_scale", 1.0), pv(p, "cover_alpha", 0.55),
+                    pv(p, "cover_x", 0.0), pv(p, "cover_y", 0.0),
+                );
+            }
+        }
+    }
+    if ly.spectrum {
         spectrum(&mut pm, p, gf, w, h, accent);
     }
 
     // 开头 3 秒：网格 + 三个小图形（参考版如此），但不再提前 return，歌词照常从 1.128s 进入
-    let intro = p.layers.intro && t_raw < 3.0;
+    let intro = ly.intro && t_raw < 3.0;
     // 开场标题期间（0~0.9s）不画歌词，避免标题和第一句叠在一起
     let intro_title = intro && t_raw < 0.9;
     if intro {
@@ -1657,7 +1950,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
                 let fill = if i == 0 { accent } else { ink };
                 shape(&mut pm, s.3, s.0 * w, s.1 * h, s.2, 0.0, fill, 1.0, fill, 0.0);
             }
-            if p.layers.toss {
+            if ly.toss {
                 draw_toss(&mut pm, p, frame, ink, PAPER);
             }
         } else {
@@ -1690,9 +1983,50 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 背景变体 bar%6（intro 段已画网格，跳过变体以免盖住开场图形）
-    if !intro && p.layers.bg {
-        match if lay == Lay::Bauhaus { bi } else { 6 } {
-        6 => draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw),
+    if !intro && ly.bg {
+        match if lay == Lay::Bauhaus { bi } else { 99 } {
+        99 => draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw),
+        6 => {
+            // 6：错位色块棋盘（每小节 2 块）
+            let n = 2 + (bar.rem_euclid(3) as usize);
+            for i in 0..n {
+                let hh = h * (0.16 + 0.10 * hash(bar as f64 * 3.1 + i as f64) as f32);
+                let y = h * hash(bar as f64 * 5.7 + i as f64 * 2.3) as f32;
+                let c = if i % 2 == 0 { accent } else { ink };
+                rect(&mut pm, 0.0, y, w, hh, c, 0.10);
+            }
+        }
+        7 => {
+            // 7：斜向宽色带（对角切分感）
+            if bar % 2 == 0 {
+                line(&mut pm, 0.0, h, w, 0.0, w * 0.55, accent, 0.14);
+            } else {
+                line(&mut pm, 0.0, 0.0, w, h, w * 0.55, accent, 0.14);
+            }
+        }
+        8 => {
+            // 8：同心细环
+            let cx = w * 0.5;
+            let cy = h * 0.5;
+            for i in 0..3 {
+                let r = 240.0 + i as f32 * 130.0;
+                ring(&mut pm, cx, cy, r, 2.0, accent, 0.22);
+            }
+        }
+        _ => {
+            // 9：大点阵
+            let step = 64.0;
+            let mut y = step * 0.5;
+            while y < h {
+                let mut x = step * 0.5;
+                while x < w {
+                    let r = if ((x / step) as i32 + (y / step) as i32) % 2 == 0 { 2.5 } else { 4.5 };
+                    circle(&mut pm, x, y, r, accent, 0.30);
+                    x += step;
+                }
+                y += step;
+            }
+        }
         0 => grid(&mut pm, w, h, ink, 0.16),
         1 => {
             let r = 600.0 + 40.0 * (bar as f64 * 0.9).sin() as f32;
@@ -1725,10 +2059,10 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 底纹：斜纹 + 可选网点
-    if p.layers.hatch {
+    if ly.hatch {
         hatch(&mut pm, w, h, ink, pv(p, "hatch_alpha", 0.045), pv(p, "hatch_gap", 26.0));
     }
-    if p.layers.halftone_wash {
+    if ly.halftone_wash {
         halftone_wash(&mut pm, w, h, ink, pv(p, "wash_gap", 34.0), pv(p, "wash_alpha", 0.16));
     }
 
@@ -1747,7 +2081,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let set = persistent_set(bar);
     let (_bgc, _inkc, acc2) = (bg, ink, accent);
     for (i, e) in set.iter().enumerate() {
-        if !p.layers.shapes {
+        if !ly.shapes {
             break;
         }
         let (fx, fy, sz0, kind, _rot) = *e;
@@ -1767,7 +2101,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 小节线放射线
-    if p.layers.rays && bar_local < 5.0 {
+    if ly.rays && bar_local < 5.0 {
         let ray_n = pv(p, "ray_count", 56.0).clamp(8.0, 180.0) as i32;
         let a_bar = 0.38 * pv(p, "ray_alpha", 1.0) * (1.0 - bar_local / 5.0);
         for i in 0..ray_n {
@@ -1779,61 +2113,61 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 颗粒
-    if p.layers.grain {
+    if ly.grain {
         grain(&mut pm, w, h, pv(p, "grain_strength", 1.0));
     }
 
     // 四角十字
     for (x, y) in [(70.0, 70.0), (w - 70.0, 70.0), (70.0, h - 70.0), (w - 70.0, h - 70.0)] {
-        if !p.layers.crosses {
+        if !ly.crosses {
             break;
         }
         line(&mut pm, x - 16.0, y, x + 16.0, y, 1.5, ink, 0.4);
         line(&mut pm, x, y - 16.0, x, y + 16.0, 1.5, ink, 0.4);
     }
 
-    // 抛掷（最后画，不被覆盖）
-    if p.layers.toss {
+    // 抛掷（最后画，不被覆盖；开场标题期间让位，避免盖住标题）
+    if ly.toss && !intro_title {
         draw_toss(&mut pm, p, frame, ink, PAPER);
     }
 
     // 歌词（开场标题期间先让位）
-    if p.layers.lyrics && !intro_title {
+    if ly.lyrics && !intro_title {
         if lay == Lay::Bauhaus {
-            draw_lyric_body(&mut pm, p, fonts, t_raw, gf, w, h, ink, bg, accent, p.layers.zh);
+            draw_lyric_body(&mut pm, p, fonts, t_raw, gf, w, h, ink, bg, accent, ly.zh);
         } else {
-            draw_lyric_alt(&mut pm, p, fonts, lay, t_raw, gf, w, h, ink, bg, accent, p.layers.zh);
+            draw_lyric_alt(&mut pm, p, fonts, lay, t_raw, gf, w, h, ink, bg, accent, ly.zh);
         }
     }
 
     // 画面特效（在内容之上、四角字之下）
-    if p.layers.sweep {
+    if ly.sweep {
         light_sweep(&mut pm, w, h, PAPER, bar_local, pv(p, "sweep_width", 0.22), pv(p, "sweep_alpha", 0.055));
     }
-    if p.layers.impact {
+    if ly.impact {
         impact_ring(&mut pm, w, h, PAPER, pulse, pv(p, "impact_radius", 620.0), pv(p, "impact_strength", 0.18));
     }
-    if p.layers.beatflash {
+    if ly.beatflash {
         beat_flash(&mut pm, w, h, PAPER, pulse, pv(p, "beatflash_strength", 0.05));
     }
-    if p.layers.scanlines {
+    if ly.scanlines {
         scanlines(&mut pm, w, h, INK, pv(p, "scan_gap", 3.0), pv(p, "scan_alpha", 0.055));
     }
-    if p.layers.vignette {
+    if ly.vignette {
         vignette(&mut pm, w, h, INK, pv(p, "vignette_strength", 0.020), pv(p, "vignette_depth", 260.0));
     }
 
     // 附加特效：波形 / 粒子 / 尘埃 / 故障 / 抖动 / 缩放 / 色差
-    if p.layers.waveform {
+    if ly.waveform {
         drawn_waveform(&mut pm, p, frame, ink, accent);
     }
-    if p.layers.particles {
+    if ly.particles {
         drawn_particles(&mut pm, p, frame, ink, accent);
     }
-    if p.layers.dust {
+    if ly.dust {
         drawn_dust(&mut pm, t_raw as f32, w, h, ink, pv(p, "dust_count", 36.0));
     }
-    if p.layers.glitch {
+    if ly.glitch {
         let env = onset_env(p, frame as f64);
         let adaptive = pv(p, "glitch_adaptive", 1.0) >= 0.5;
         let rate = if adaptive {
@@ -1848,7 +2182,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         };
         glitch_slices(&mut pm, frame, pulse, pv(p, "glitch_bands", 5.0) as i32, amt * rs(), rate);
     }
-    if p.layers.shake {
+    if ly.shake {
         let adaptive = pv(p, "shake_adaptive", 1.0) >= 0.5;
         let env = onset_env(p, frame as f64);
         let trig = if adaptive { env > 0.02 } else { pulse > 0.05 };
@@ -1864,7 +2198,17 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
             );
         }
     }
-    if p.layers.zoom_punch {
+    if ly.bokeh {
+        drawn_bokeh(&mut pm, w, h, t_raw as f32, p, accent, PAPER);
+    }
+    if ly.tracking {
+        drawn_tracking(&mut pm, w, h, bar, accent, ink, pv(p, "tracking_alpha", 1.0));
+    }
+    if ly.rain {
+        let n = pv(p, "rain_count", 40.0) as i32;
+        drawn_rain(&mut pm, w, h, t_raw as f32, ink, accent, n, pv(p, "rain_speed", 1.0));
+    }
+    if ly.zoom_punch {
         let adaptive = pv(p, "zoom_adaptive", 1.0) >= 0.5;
         let env = onset_env(p, frame as f64);
         let amt = if adaptive {
@@ -1874,7 +2218,7 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         };
         zoom_frame(&mut pm, 1.0 + amt);
     }
-    if p.layers.rgb_split {
+    if ly.rgb_split {
         let adaptive = pv(p, "rgb_adaptive", 1.0) >= 0.5;
         let env = onset_env(p, frame as f64);
         let (px, st) = if adaptive {
@@ -1889,34 +2233,34 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     }
 
     // 四角小字 + 四角 L
-    if p.layers.labels {
+    if ly.labels {
         if lay == Lay::Bauhaus {
             draw_labels(&mut pm, fonts, w, h, ink, p);
         } else {
             draw_labels_alt(&mut pm, fonts, w, h, ink, p, lay);
         }
     }
-    if p.layers.corners {
+    if ly.corners {
         if lay == Lay::Bauhaus {
             draw_corners(&mut pm, w, h, ink, pulse, p);
         } else {
             draw_corners_alt(&mut pm, w, h, ink, lay);
         }
     }
-    if lay != Lay::Bauhaus && p.layers.corners && !intro {
+    if lay != Lay::Bauhaus && ly.corners && !intro {
         draw_decor_alt(&mut pm, fonts, p, lay, w, h, accent, bar, t_raw, beat);
     }
 
     // 结尾压黑
     let end = end_t(p);
-    if p.layers.endfade && t_raw > end {
+    if ly.endfade && t_raw > end {
         let span = (p.frames as f64 / p.fps.max(1e-6) - end).max(0.001);
         let a = ((t_raw - end) / span).clamp(0.0, 1.0) as f32;
         rect(&mut pm, 0.0, 0.0, w, h, (0, 0, 0), a);
     }
 
     // 上下遮幅
-    if p.layers.letterbox {
+    if ly.letterbox {
         letterbox(&mut pm, w, h, pv(p, "letterbox_h", 0.055));
     }
 
@@ -2211,7 +2555,9 @@ fn main() {
     // zerolatency：关掉 B 帧/lookahead，管道式逐帧渲染延迟最低
     let mut tune: Option<String> = Some("zerolatency".to_string());
     let mut enc_threads: Option<u32> = None;
-    let mut crf: u32 = 21;
+    let mut crf_opt: Option<u32> = None;
+    let mut format: String = "mp4".to_string();
+    let mut codec: String = "h264".to_string();
     let mut jobs: u32 = std::thread::available_parallelism()
         .map(|n| (n.get() as u32).saturating_sub(2).clamp(1, 6))
         .unwrap_or(2);
@@ -2249,7 +2595,15 @@ fn main() {
             }
             "--crf" => {
                 i += 1;
-                crf = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(18).clamp(0, 51);
+                crf_opt = Some(args.get(i).and_then(|s| s.parse().ok()).unwrap_or(21).clamp(0, 51));
+            }
+            "--format" => {
+                i += 1;
+                format = args.get(i).cloned().unwrap_or_else(|| "mp4".to_string()).to_lowercase();
+            }
+            "--codec" => {
+                i += 1;
+                codec = args.get(i).cloned().unwrap_or_else(|| "h264".to_string()).to_lowercase();
             }
             "--enc-threads" => {
                 i += 1;
@@ -2348,35 +2702,91 @@ fn main() {
         return;
     }
 
+    if format == "frames" {
+        let dir = std::path::PathBuf::from(&p.out);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            eprintln!("建不了帧目录 {}: {e}", dir.display());
+            std::process::exit(2);
+        }
+        let a = start.unwrap_or(0);
+        let b = end.unwrap_or(p.frames).min(p.frames);
+        let total = b.saturating_sub(a).max(1);
+        let t0 = std::time::Instant::now();
+        for f in a..b {
+            let pm = render_frame(&p, f, &fonts);
+            let path = dir.join(format!("frame_{:05}.png", f));
+            match pm.encode_png() {
+                Ok(bytes) => {
+                    if fs::write(&path, bytes).is_err() {
+                        eprintln!("写帧失败 {}", path.display());
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("PNG 编码失败: {e}");
+                    std::process::exit(1);
+                }
+            }
+            let done = f - a + 1;
+            if done % 30 == 0 || done == total {
+                eprintln!("FRAME {} {} {:.0}", done, total, t0.elapsed().as_secs_f64());
+            }
+        }
+        eprintln!("DONE {}", dir.display());
+        return;
+    }
+
     let first = start.unwrap_or(0);
     let last = end.unwrap_or(p.frames).min(p.frames);
     let total = last.saturating_sub(first);
 
+    let is_gif = format == "gif";
+    let hevc = matches!(codec.as_str(), "hevc" | "h265" | "x265");
+    let crf_v = crf_opt.unwrap_or(if hevc { 26 } else { 21 });
+    let vcodec = if hevc { "libx265" } else { "libx264" };
+    let has_audio = !is_gif && !p.audio.trim().is_empty();
     let mut ff_a: Vec<String> = vec![
         "-y".into(), "-loglevel".into(), "error".into(),
         "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", p.width, p.height),
         "-r".into(), format!("{}", p.fps),
         "-i".into(), "pipe:0".into(),
-        "-i".into(), p.audio.clone(),
-        "-c:v".into(), "libx264".into(),
-        "-crf".into(), crf.to_string(),
-        "-preset".into(), preset.clone(),
     ];
-    if let Some(t) = &tune {
-        ff_a.push("-tune".into());
-        ff_a.push(t.clone());
+    if is_gif {
+        ff_a.extend([
+            "-vf".into(), "fps=15,split[s0][s1];[s0]palettegen=max_colors=192[p];[s1][p]paletteuse=dither=bayer".into(),
+            "-loop".into(), "0".into(),
+            p.out.clone(),
+        ]);
+    } else {
+        if has_audio {
+            ff_a.extend(["-i".into(), p.audio.clone()]);
+        }
+        ff_a.extend([
+            "-c:v".into(), vcodec.into(),
+            "-crf".into(), crf_v.to_string(),
+            "-preset".into(), preset.clone(),
+        ]);
+        if let Some(t) = &tune {
+            ff_a.push("-tune".into());
+            ff_a.push(t.clone());
+        }
+        if let Some(n) = enc_threads {
+            ff_a.push("-threads".into());
+            ff_a.push(n.to_string());
+        }
+        if hevc {
+            ff_a.extend(["-tag:v".into(), "hvc1".into()]);
+        }
+        ff_a.push("-pix_fmt".into());
+        ff_a.push("yuv420p".into());
+        if has_audio {
+            ff_a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "320k".into(), "-shortest".into()]);
+        }
+        ff_a.push("-movflags".into());
+        ff_a.push("+faststart".into());
+        ff_a.push(p.out.clone());
     }
-    if let Some(n) = enc_threads {
-        ff_a.push("-threads".into());
-        ff_a.push(n.to_string());
-    }
-    ff_a.extend([
-        "-pix_fmt".into(), "yuv420p".into(),
-        "-c:a".into(), "aac".into(), "-b:a".into(), "320k".into(),
-        "-shortest".into(), "-movflags".into(), "+faststart".into(),
-        p.out.clone(),
-    ]);
     let ff = Command::new("ffmpeg")
         .args(&ff_a)
         .stdin(Stdio::piped())
@@ -2498,5 +2908,50 @@ fn main() {
             eprintln!("等待 ffmpeg 失败: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+
+/// 光斑：缓慢漂移的半透明圆，柔和背景
+fn drawn_bokeh(pm: &mut Pixmap, w: f32, h: f32, t: f32, p: &Project, accent: Rgb, paper: Rgb) {
+    let n = pv(p, "bokeh_count", 12.0).clamp(1.0, 48.0) as i32;
+    let a = pv(p, "bokeh_alpha", 1.0).clamp(0.0, 3.0);
+    for i in 0..n {
+        let s = i as f64 * 13.7;
+        let x = (hash(s * 1.7) as f32 + 0.04 * (t * 0.13 + i as f32).sin()) * w;
+        let y = (hash(s * 2.3) as f32 + 0.03 * (t * 0.11 + i as f32).cos()) * h;
+        let r = (16.0 + 66.0 * hash(s * 3.1) as f32) * rs();
+        let c = if i % 3 == 0 { accent } else { paper };
+        circle(pm, x, y, r, c, 0.05 * a);
+        circle(pm, x, y, r * 0.62, c, 0.06 * a);
+    }
+}
+
+/// 磁带条纹：横向半透明条，随小节漂移
+fn drawn_tracking(pm: &mut Pixmap, w: f32, h: f32, bar: i64, accent: Rgb, ink: Rgb, alpha: f32) {
+    let a = alpha.clamp(0.0, 3.0);
+    let n = 2 + bar.rem_euclid(4);
+    for i in 0..n {
+        let sy = hash(bar as f64 * 7.1 + i as f64 * 3.7) as f32;
+        let y = sy * h;
+        let bh = (3.0 + 18.0 * hash(bar as f64 * 9.3 + i as f64) as f32) * rs();
+        let c = if i % 2 == 0 { accent } else { ink };
+        rect(pm, 0.0, y, w, bh, c, 0.08 * a);
+    }
+}
+
+/// 雨丝：竖向细线循环下落，鼓点附近更亮
+fn drawn_rain(pm: &mut Pixmap, w: f32, h: f32, t: f32, ink: Rgb, accent: Rgb, count: i32, speed: f32) {
+    let n = count.clamp(4, 160);
+    let sp = speed.clamp(0.1, 4.0);
+    for i in 0..n {
+        let s = i as f64 * 9.31;
+        let x = hash(s) as f32 * w;
+        let len = (36.0 + 130.0 * hash(s * 2.1) as f32) * rs();
+        let v = (260.0 + 420.0 * hash(s * 3.3) as f32) * sp;
+        let y = ((t * v + hash(s * 4.1) as f32 * h * 2.0) % (h + len * 2.0)) - len;
+        let a = 0.05 + 0.09 * hash(s * 5.3) as f32;
+        let c = if i % 5 == 0 { accent } else { ink };
+        line(pm, x, y, x - 7.0, y + len, 1.5, c, a);
     }
 }

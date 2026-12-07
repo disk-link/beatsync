@@ -8,7 +8,7 @@ A beat-synced music-video generator: drop in an audio file, get an editor with a
 - **Render core**: Rust (tiny-skia, per-frame software rasterizer)
 - **Encoding**: ffmpeg
 
-![preview](screenshots/v180-en.png)
+![preview](screenshots/smoke-v153.png)
 
 ## Features
 
@@ -24,7 +24,7 @@ A beat-synced music-video generator: drop in an audio file, get an editor with a
 
 | Bauhaus | VHS | HUD | Zine |
 | --- | --- | --- | --- |
-| ![](screenshots/v180-en.png) | ![](screenshots/v160-vhs.png) | ![](screenshots/v160-hud.png) | ![](screenshots/v160-zine.png) |
+| ![](screenshots/smoke-v153.png) | ![](screenshots/v160-vhs.png) | ![](screenshots/v160-hud.png) | ![](screenshots/v160-zine.png) |
 
 ## Quick start (from source)
 

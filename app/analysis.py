@@ -7,7 +7,9 @@
 - onset 峰（局部极大 + 0.10×峰值阈值）加权最小二乘相位/周期细化（±1.2%，步长 0.01%）
 """
 
+import os
 import subprocess
+
 import numpy as np
 
 SR = 22050
@@ -222,59 +224,6 @@ def track_beats(env: np.ndarray, period_s: float):
     if len(chain) < 6:
         return None
     bt = ts[chain]
-    good = [bt[0]]
-    for t in bt[1:]:
-        d = t - good[-1]
-        if 0.7 * P <= d <= 1.45 * P:
-            good.append(t)
-    bt = np.array(good)
-    if len(bt) < 8:
-        return None
-    idx = np.arange(len(bt), dtype=np.float64)
-    A = np.stack([idx, np.ones_like(idx)], axis=1)
-    coef, *_ = np.linalg.lstsq(A, bt, rcond=None)
-    period = float(coef[0])
-    phase = float(coef[1] % period)
-    if period <= 0:
-        return None
-    resid = bt - (phase + idx * period)
-    return {"period": period, "phase": phase, "beats": bt.tolist(),
-            "resid_ms": float(np.sqrt(np.mean(resid ** 2)) * 1000.0)}
-
-
-def track_beats(env: np.ndarray, period_s: float):
-    """动态规划节拍跟踪（Ellis 2007 简化）：在起音候选上找最大得分序列，
-    再加入「对数间隔惩罚」，最后线性回归修正周期/相位。"""
-    peaks = _pick_peaks(env, None, 0.05, 0.12, 0.05)
-    if len(peaks) < 8 or period_s <= 0:
-        return None
-    ts = np.array([p[0] * HOP_S for p in peaks])
-    vs = np.array([p[1] for p in peaks])
-    P = period_s
-    score = vs.copy()
-    prev = np.full(len(ts), -1, dtype=int)
-    for i in range(len(ts)):
-        lo_t, hi_t = ts[i] - 2.0 * P, ts[i] - 0.5 * P
-        j = np.searchsorted(ts, lo_t)
-        best, bj = -1e9, -1
-        while j < i and ts[j] <= hi_t:
-            d = abs(np.log(max(1e-6, (ts[i] - ts[j]) / P)))
-            s = score[j] - 4.0 * d
-            if s > best:
-                best, bj = s, j
-            j += 1
-        if bj >= 0:
-            score[i] = vs[i] + best
-            prev[i] = bj
-    end = int(np.argmax(score))
-    chain = []
-    while end >= 0:
-        chain.append(end)
-        end = prev[end]
-    chain.reverse()
-    if len(chain) < 6:
-        return None
-    bt = ts[chain]
     idx = np.arange(len(bt), dtype=np.float64)
     A = np.stack([idx, np.ones_like(idx)], axis=1)
     coef, *_ = np.linalg.lstsq(A, bt, rcond=None)
@@ -288,8 +237,77 @@ def track_beats(env: np.ndarray, period_s: float):
             "resid_ms": float(np.sqrt(np.mean(resid ** 2)) * 1000.0)}
 
 
+CACHE_VERSION = "a3"
+CACHE_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "beatsync", "cache", "analysis")
+
+
+def _cache_path(path):
+    import hashlib
+
+    try:
+        st = os.stat(path)
+        key = "%s|%d|%d|%s" % (os.path.abspath(path), st.st_size, st.st_mtime_ns, CACHE_VERSION)
+    except OSError:
+        return None
+    h = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
+    return os.path.join(CACHE_DIR, h + ".npz")
+
+
 class Analysis:
     def __init__(self, path: str):
+        cached = self._load_cache(path)
+        if cached:
+            return
+        self._compute(path)
+        self._save_cache(path)
+
+    # ---------- 磁盘缓存：重开同一首歌不再重算 STFT/BPM ----------
+    def _load_cache(self, path):
+        cp = _cache_path(path)
+        if not cp or not os.path.exists(cp):
+            return False
+        try:
+            z = np.load(cp)
+            self.samples = z["samples"]
+            self.duration = float(z["duration"])
+            self.level = z["level"]
+            self.env = z["env"]
+            self.raw_env = z["env"]
+            self.low_env = z["low_env"]
+            self.bpm = float(z["bpm"])
+            self.phase = float(z["phase"])
+            beats = z["beats"]
+            self.beats = beats if beats.size else None
+            self.beat_resid_ms = float(z["resid"]) if float(z["resid"]) >= 0 else None
+            self.period = 60.0 / self.bpm if self.bpm > 0 else 0.5
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _save_cache(self, path):
+        cp = _cache_path(path)
+        if not cp:
+            return
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            np.savez_compressed(
+                cp,
+                samples=self.samples.astype(np.float32),
+                duration=self.duration,
+                level=self.level.astype(np.float32),
+                env=self.env.astype(np.float32),
+                low_env=self.low_env.astype(np.float32),
+                bpm=self.bpm,
+                phase=self.phase,
+                beats=(np.asarray(self.beats, dtype=np.float64) if self.beats is not None else np.zeros(0)),
+                resid=(-1.0 if self.beat_resid_ms is None else float(self.beat_resid_ms)),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _compute(self, path):
+        "旧的分析流程（缓存未命中时执行）"
+
         self.samples = decode_mono(path)
         self.duration = len(self.samples) / SR
         hop = int(SR * HOP_S)

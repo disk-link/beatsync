@@ -22,3 +22,7 @@ backups/
 # 本机状态
 beatsync-selfcheck.txt
 *.log
+
+app/build/
+*.zip
+.i18n-bak/

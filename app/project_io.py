@@ -23,7 +23,8 @@ VERSION = 1
 
 FIELDS = (
     "audio", "out", "layers", "params", "lyrics", "lyrics_path",
-    "bpm_scale", "phase_nudge", "slice_start", "slice_end", "style", "palette", "sections",
+    "bpm_scale", "phase_nudge", "slice_start", "slice_end", "style", "palette", "sections", "palette_colors", "title", "artist", "album", "year", "cover_path",
+    "gradient_stops", "gradient_angle",
 )
 
 

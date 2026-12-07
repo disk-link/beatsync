@@ -87,7 +87,9 @@ LAYERS_DEFAULT = {
     "bg": True, "shapes": True, "toss": True, "rays": True, "grain": True,
     "lyrics": True, "zh": True, "intro": True, "endfade": True,
     "hatch": True, "vignette": True, "scanlines": False, "halftone_wash": False,
+    "cover": True,
     "impact": True, "beatflash": True, "sweep": True, "letterbox": False,
+    "bokeh": False, "tracking": False, "rain": False,
 }
 
 
@@ -101,7 +103,10 @@ PARAMS_DEFAULT = {
     "spec_radius": 236.0, "spec_len": 160.0, "spec_width": 1.0, "spec_alpha": 1.0,
     # 歌词 / 中文条
     "lyric_scale": 1.0, "lyric_hold": 6.0,
-    "lyric_karaoke": 0.0,
+    "lyric_karaoke": 0.0, "layout_guard": 1.0,
+    # 封面层（大小/透明度/偏移）
+    "cover_scale": 1.0, "cover_alpha": 0.55, "cover_x": 0.0, "cover_y": 0.0,
+    "lyric_by_word": 1.0,
     # 常驻几何 / 抛掷
     "shape_scale": 0.62, "toss_size": 1.0, "toss_adaptive": 1.0,
     # 放射线 / 颗粒
@@ -120,6 +125,9 @@ PARAMS_DEFAULT = {
     "wave_h": 110.0, "dust_count": 36.0,
     "glitch_bands": 5.0, "glitch_amount": 14.0, "glitch_rate": 0.32,
     "shake_strength": 10.0, "zoom_amount": 0.012,
+    "bokeh_count": 12.0, "bokeh_alpha": 1.0,
+    "tracking_alpha": 1.0,
+    "rain_count": 40.0, "rain_speed": 1.0,
     "rgb_px": 5.0, "rgb_strength": 0.85,
     "ghost_adaptive": 1.0, "particles_adaptive": 1.0,
     "glitch_adaptive": 1.0, "shake_adaptive": 1.0,
@@ -142,7 +150,12 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
           params: dict | None = None, lyrics: list | None = None,
           bpm: float | None = None, phase: float | None = None,
           style: str | None = None, palette: str | None = None,
-          sections: list | None = None) -> dict:
+          sections: list | None = None,
+          title: str | None = None, artist: str | None = None,
+          album: str | None = None, year: str | None = None,
+          palette_colors: list | None = None,
+          cover: dict | None = None,
+          gradient: list | None = None, gradient_angle: float = 0.0) -> dict:
     import analysis as _an
     frames = int(a.duration * FPS)
     spec, bands = _an.frame_spec(a, int(FPS), frames + 1)
@@ -150,10 +163,17 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
     builtin = (not lyrics) and "MONEY IN MY POCKET" in os.path.basename(audio_path).upper()
     lyric_rows = ([{"t": t, "en": en, "zh": zh} for t, en, zh in LRC]
                   if builtin else (lyrics or []))
-    title, artist = split_title(audio_path)
+    def_title, def_artist = split_title(audio_path)
+    title = (title or def_title).strip()
+    artist = (artist or def_artist).strip()
     proj = {
         "title": title,
         "artist": artist,
+        "album": (album or "").strip(),
+        "year": (year or "").strip(),
+        "palette_colors": list(palette_colors) if palette_colors else [],
+        "gradient_stops": list(gradient) if gradient else [],
+        "gradient_angle": float(gradient_angle or 0.0),
         "width": 1920,
         "height": 1080,
         "fps": FPS,
@@ -169,10 +189,10 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
         "lyrics_builtin": builtin,
         # 版式风格：bauhaus / vhs / hud / zine / minimal；配色另存
         "style": style or "bauhaus",
+        "cover": cover,
         "palette": palette or "",
         "sections": sections or [],
         # 分段分镜：[{start, style?, palette?}, ...]，空=整片统一
-        "sections": sections or [],
         "env": frame_env(a),
         "onsets": onsets,
         "spec": spec,

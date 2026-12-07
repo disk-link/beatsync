@@ -1,9 +1,10 @@
-"""beatsync v1.5.1：PySide6 界面 + Rust 渲染核心。
+"""beatsync v2.8.3：PySide6 界面 + Rust 渲染核心。
 
 界面：打开音频 → Python 分析（BPM/相位/包络）→ 波形 + 拍网格 + 实时预览（QPainter）
 导出：写 project.json → 调用 beatsync-core.exe（tiny-skia 光栅 + ffmpeg）→ mp4
 """
 
+import copy
 import json
 import os
 from collections import OrderedDict
@@ -15,31 +16,24 @@ import i18n as I18N
 I18N.init()
 
 import tempfile
-import time
 
 from PySide6.QtCore import QProcess, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QPainter, QPen, QBrush, QPainterPath,
-                           QPixmap, QPolygonF, QShortcut, QKeySequence)
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QIcon, QImage, QPainter, QPen, QPixmap, QShortcut, QKeySequence)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-    QMainWindow, QMenu, QMessageBox, QFrame, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider,
-    QLineEdit, QListWidget, QListWidgetItem, QComboBox, QFormLayout, QInputDialog,
-    QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QFrame, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QListWidget, QListWidgetItem, QComboBox, QFormLayout, QInputDialog, QVBoxLayout, QWidget)
 
 from analysis import Analysis
 import lyrics_io as lio
-import lyrics_netease as lnet
-from netease_ui import (NeteaseDialog, NeteaseFetchWorker, NeteaseSearchWorker,
-                        NeteaseWorker, _NET_THREADS)
+from netease_ui import (NeteaseDialog, NeteaseFetchWorker, NeteaseWorker, _NET_THREADS)
 import project_builder as pb
 import project_io as pio
 import presets as prs
-from editors import LyricsDialog, SectionsDialog
+import lyrics_netease as lnet
+import cover_palette as covpal
+from editors import LyricsDialog, SectionsDialog, CustomPaletteDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.8.3"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -186,7 +180,7 @@ QPushButton:hover { background: #2f2f3c; border-color: #45455a; }
 QPushButton:pressed { background: #1c1c25; }
 QPushButton#Primary { background: #e03c31; border: none; color: #f1e9da; font-weight: 700; }
 QPushButton#Primary:hover { background: #ef5147; }
-QPushButton#Play { background: #f2b705; color: #14141a; border: none; border-radius: 10px; font-size: 20px; font-weight: 700; }
+QPushButton#Play { background: #f2b705; color: #14141a; border: none; border-radius: 10px; font-family: "Segoe UI Symbol"; font-size: 20px; font-weight: 700; }
 QPushButton#Play:hover { background: #ffc72c; }
 QScrollBar:horizontal { height: 0px; }
 QSlider::groove:horizontal { height: 6px; background: #262630; border-radius: 3px; }
@@ -220,6 +214,7 @@ def qc(c):
 class AnalyzeThread(QThread):
     done = Signal(object)
     fail = Signal(str)
+    log = Signal(str)
 
     def __init__(self, path):
         super().__init__()
@@ -241,7 +236,9 @@ class ExportThread(QThread):
     fail = Signal(str)
 
     def __init__(self, audio, analysis, out_path, layers=None, params=None, lyrics=None,
-                 start_sec=None, end_sec=None, style=None, palette=None, sections=None):
+                 start_sec=None, end_sec=None, style=None, palette=None, sections=None,
+                 title=None, artist=None, album=None, year=None, palette_colors=None,
+                 fmt="mp4", codec="h264", crf=21, preset="veryfast", cover=None):
         super().__init__()
         self.audio = audio
         self.analysis = analysis
@@ -254,6 +251,16 @@ class ExportThread(QThread):
         self.style = style
         self.palette = palette
         self.sections = sections or []
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.year = year
+        self.custom_colors = palette_colors
+        self.cover = cover
+        self.fmt = fmt
+        self.codec = codec
+        self.crf = crf
+        self.preset = preset
         self.ffmpeg = FFMPEG
         self._proc = None
         self._cancel = False
@@ -280,7 +287,7 @@ class ExportThread(QThread):
             if not os.path.exists(CORE):
                 self.fail.emit(I18N.t2(f"找不到渲染核心：{CORE}", f"Render core not found: {CORE}") + chr(10) + I18N.t("先跑一次 cargo build --release"))
                 return
-            if not _ffmpeg_ok(self.ffmpeg):
+            if self.fmt != "frames" and not _ffmpeg_ok(self.ffmpeg):
                 self.fail.emit(I18N.t("找不到 ffmpeg：请点「工程 → 选择 ffmpeg…」指定 ffmpeg.exe，或把它加入 PATH"))
                 return
             out_dir = os.path.dirname(os.path.abspath(self.out_path)) or "."
@@ -315,16 +322,22 @@ class ExportThread(QThread):
 
             stem, ext = os.path.splitext(self.out_path)
             candidates = [self.out_path]
-            if os.path.exists(self.out_path):
+            if self.fmt == "frames":
+                try:
+                    os.makedirs(self.out_path, exist_ok=True)
+                except OSError as e:
+                    self.fail.emit(I18N.t("建不了帧目录：") + str(e))
+                    return
+            elif os.path.exists(self.out_path):
                 try:
                     with open(self.out_path, "ab"):
                         pass
                 except OSError:
                     candidates = [f"{stem}-2{ext}", f"{stem}-3{ext}"]
                     self.log.emit(I18N.t("目标文件被占用或只读，改用：") + os.path.basename(candidates[0]))
-            if not writable:
-                candidates = []
-            for alt in _fallback_outputs(self.out_path):
+            if not writable or self.fmt == "frames":
+                candidates = [self.out_path] if self.fmt == "frames" else []
+            for alt in ([] if self.fmt == "frames" else _fallback_outputs(self.out_path)):
                 if alt not in candidates:
                     candidates.append(alt)
 
@@ -333,7 +346,13 @@ class ExportThread(QThread):
                              params=self.params, lyrics=self.lyrics,
                              bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                              phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                             style=self.style, palette=self.palette, sections=self.sections)
+                             style=self.style, palette=self.palette, sections=self.sections,
+                             title=self.title or None, artist=self.artist or None,
+                             album=self.album or None, year=self.year or None,
+                             palette_colors=(self.custom_colors if self.palette == "custom" else None),
+                             gradient=(self.custom_gradient if self.palette == "custom" else None),
+                             gradient_angle=self.gradient_angle,
+                             cover=getattr(self, "cover", None))
             json_path = EXPORT_JSON
             fps = float(proj.get("fps") or 30.0)
             f0 = int(round(self.start_sec * fps)) if self.start_sec else 0
@@ -356,11 +375,13 @@ class ExportThread(QThread):
                 self.log.emit("core → " + CORE)
                 with open(log_path, "w", encoding="utf-8") as lf:
                     lf.write(f"audio: {self.audio}\nout: {target}\nproject: {json_path}\n\n")
-                    cmd = [CORE, "render", "--project", json_path]
+                    cmd = [CORE, "render", "--project", json_path, "--format", self.fmt]
                     if f0 > 0:
                         cmd += ["--start", str(f0)]
                     if f1 < int(proj["frames"]):
                         cmd += ["--end", str(f1)]
+                    if self.fmt == "mp4":
+                        cmd += ["--codec", self.codec, "--crf", str(self.crf), "--preset", self.preset]
                     p = subprocess.Popen(
                         cmd,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -553,6 +574,7 @@ class PreviewWidget(QWidget):
         self._proc = None
         self._buf = b""
         self._busy = None
+        self.quality = PREVIEW_SCALE
         self.setMinimumHeight(200)
 
     # ---------- 常驻进程 ----------
@@ -569,7 +591,7 @@ class PreviewWidget(QWidget):
             p = QProcess(self)
             p.setProgram(CORE)
             p.setArguments(["serve", "--project", self.project,
-                            "--render-scale", str(PREVIEW_SCALE)])
+                            "--render-scale", str(self.quality)])
             p.setProcessChannelMode(QProcess.SeparateChannels)
             p.readyReadStandardOutput.connect(self._on_read)
             p.errorOccurred.connect(self._on_proc_error)
@@ -582,7 +604,8 @@ class PreviewWidget(QWidget):
                 return False
             self._proc = p
             self._buf = b""
-            self._wd.start(8000)
+            # 看门狗只在「已发请求、等回应」时计时；暂停时不发帧，不能算无响应
+            self._wd.stop()
             return True
         except Exception:
             return False
@@ -637,7 +660,23 @@ class PreviewWidget(QWidget):
         if self.pending is not None:
             self._pump()
 
-    # ---------- 对外 ----------
+        # ---------- 对外 ----------
+    def set_quality(self, full, at_t=None):
+        q = 1.0 if full else PREVIEW_SCALE
+        if abs(q - self.quality) < 1e-6:
+            return
+        self.quality = q
+        snap = self.pending if self.pending is not None else self._busy
+        self._stop_proc()
+        self.cache.clear()
+        self.last_img = None
+        self.pending = None
+        if self.project:
+            if at_t is not None:
+                self.request(at_t)
+            else:
+                self.request((snap or 0) / 30.0)
+
     def set_project(self, project, start_t=0.0):
         self._stop_proc()
         self.project = project
@@ -673,6 +712,7 @@ class PreviewWidget(QWidget):
             return
         self._busy = f
         self._proc.write(("%d\n" % f).encode())
+        self._wd.start(8000)
 
     def _on_read(self):
         if self._proc is None:
@@ -696,7 +736,7 @@ class PreviewWidget(QWidget):
             img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888).copy()
             self._fail_streak = 0
             self.last_error = ""
-            self._wd.start(8000)
+            self._wd.stop()
             f, self._busy = self._busy, None
             if f is not None:
                 self.cache[f] = QPixmap.fromImage(img)
@@ -736,6 +776,7 @@ LAYER_ITEMS = [
     ("crosses", I18N.t("四角十字")),
     ("spectrum", I18N.t("环形频谱")),
     ("bg", I18N.t("背景变体")),
+    ("cover", I18N.t("封面")),
     ("shapes", I18N.t("常驻几何")),
     ("toss", I18N.t("抛掷几何")),
     ("rays", I18N.t("小节放射线")),
@@ -760,13 +801,17 @@ LAYER_ITEMS = [
     ("rgb_split", I18N.t("色差")),
     ("glitch", I18N.t("故障切片")),
     ("zoom_punch", I18N.t("拍点缩放")),
+    ("bokeh", I18N.t("光斑")),
+    ("tracking", I18N.t("磁带条纹")),
+    ("rain", I18N.t("雨丝")),
 ]
 
 LAYERS_DEFAULT = {k: True for k, _ in LAYER_ITEMS}
 LAYERS_DEFAULT["scanlines"] = False
 LAYERS_DEFAULT["halftone_wash"] = False
 LAYERS_DEFAULT["letterbox"] = False
-for _k in ("ghost", "particles", "waveform", "dust", "shake", "rgb_split", "glitch", "zoom_punch"):
+for _k in ("ghost", "particles", "waveform", "dust", "shake", "rgb_split", "glitch", "zoom_punch",
+           "bokeh", "tracking", "rain"):
     LAYERS_DEFAULT[_k] = False
 
 # 版式（结构不同）与配色（色板不同）分两栏，避免「只换色也当风格」
@@ -776,6 +821,9 @@ STYLE_ITEMS = [
     ("hud", "HUD"),
     ("zine", I18N.t("拼贴")),
     ("minimal", I18N.t("极简")),
+    ("swiss", I18N.t("瑞士网格")),
+    ("editorial", I18N.t("杂志排版")),
+    ("brutal", I18N.t("粗野大字")),
 ]
 PALETTE_ITEMS = [
     ("", I18N.t("随风格")),
@@ -784,6 +832,11 @@ PALETTE_ITEMS = [
     ("acid", I18N.t("酸性")),
     ("mono", I18N.t("黑白")),
     ("tape", I18N.t("磁带")),
+    ("sunset", I18N.t("日落")),
+    ("forest", I18N.t("森林")),
+    ("ice", I18N.t("冰蓝")),
+    ("candy", I18N.t("糖果")),
+    ("custom", I18N.t("自定义…")),
 ]
 # 可调数值参数：(分组, [(key, 名称, 最小, 最大, 步长, 小数位)])
 PARAM_ITEMS = [
@@ -806,6 +859,8 @@ PARAM_ITEMS = [
         ("lyric_scale", I18N.t("歌词缩放"), 0.6, 1.8, 0.05, 2),
         ("lyric_hold", I18N.t("单句最多显示(s)"), 0.5, 20, 0.5, 1),
         ("lyric_karaoke", I18N.t("逐字高亮"), 0, 1, 1, 0),
+        ("layout_guard", I18N.t("布局防遮挡"), 0, 1, 1, 0),
+        ("lyric_by_word", I18N.t("逐词高亮"), 0, 1, 1, 0),
     ]),
     (I18N.t("常驻几何 / 抛掷"), [
         ("shape_scale", I18N.t("几何缩放×"), 0.2, 1.6, 0.05, 2),
@@ -871,6 +926,23 @@ PARAM_ITEMS = [
     (I18N.t("上下遮幅"), [
         ("letterbox_h", I18N.t("高度×"), 0, 0.15, 0.005, 3),
     ]),
+    (I18N.t("封面"), [
+        ("cover_scale", I18N.t("大小×"), 0.2, 1.6, 0.02, 2),
+        ("cover_alpha", I18N.t("透明度"), 0.05, 1.0, 0.05, 2),
+        ("cover_x", I18N.t("水平偏移"), -0.5, 0.5, 0.01, 2),
+        ("cover_y", I18N.t("垂直偏移"), -0.5, 0.5, 0.01, 2),
+    ]),
+    (I18N.t("光斑"), [
+        ("bokeh_count", I18N.t("数量"), 1, 48, 1, 0),
+        ("bokeh_alpha", I18N.t("强度"), 0, 3, 0.1, 2),
+    ]),
+    (I18N.t("磁带条纹"), [
+        ("tracking_alpha", I18N.t("强度"), 0, 3, 0.1, 2),
+    ]),
+    (I18N.t("雨丝"), [
+        ("rain_count", I18N.t("数量"), 4, 160, 4, 0),
+        ("rain_speed", I18N.t("速度×"), 0.1, 4, 0.1, 2),
+    ]),
 ]
 
 # 每个图层各自的可调参数（左侧点哪个图层，右侧就只显示它自己的）
@@ -890,12 +962,13 @@ LAYER_PARAMS = {
     "crosses": [],
     "spectrum": _pp("spec_radius", "spec_len", "spec_width", "spec_alpha"),
     "bg": [],
+    "cover": _pp("cover_scale", "cover_alpha", "cover_x", "cover_y"),
     "shapes": _pp("shape_scale"),
     "toss": _pp("toss_size", "toss_adaptive"),
     "rays": _pp("ray_count", "ray_alpha"),
     "grain": _pp("grain_strength"),
-    "lyrics": _pp("lyric_scale", "lyric_hold", "lyric_karaoke"),
-    "zh": _pp("lyric_scale", "lyric_hold", "lyric_karaoke"),
+    "lyrics": _pp("lyric_scale", "lyric_hold", "lyric_karaoke", "lyric_by_word", "layout_guard"),
+    "zh": _pp("lyric_scale", "lyric_hold", "lyric_karaoke", "lyric_by_word", "layout_guard"),
     "intro": [],
     "endfade": [],
     "hatch": _pp("hatch_gap", "hatch_alpha"),
@@ -914,6 +987,9 @@ LAYER_PARAMS = {
     "rgb_split": _pp("rgb_px", "rgb_strength", "rgb_adaptive"),
     "glitch": _pp("glitch_bands", "glitch_amount", "glitch_rate", "glitch_adaptive"),
     "zoom_punch": _pp("zoom_amount", "zoom_adaptive"),
+    "bokeh": _pp("bokeh_count", "bokeh_alpha"),
+    "tracking": _pp("tracking_alpha"),
+    "rain": _pp("rain_count", "rain_speed"),
 }
 
 _STATE_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "beatsync")
@@ -922,6 +998,32 @@ try:
 except OSError:
     _STATE_DIR = tempfile.gettempdir()
 UI_STATE = os.path.join(_STATE_DIR, "ui-state.json")
+COVERS_DIR = os.path.join(_STATE_DIR, "covers")
+
+
+def cover_ref(cover_path):
+    """封面 → Rust 可读的预乘 RGBA 缓存（按 路径+修改时间 缓存）。"""
+    if not cover_path or not os.path.exists(cover_path):
+        return None
+    try:
+        import hashlib
+
+        key = hashlib.sha1(
+            (os.path.abspath(cover_path) + "|v2|" + str(os.path.getmtime(cover_path))).encode("utf-8")
+        ).hexdigest()[:16]
+        out = os.path.join(COVERS_DIR, key + ".rgba")
+        meta = out + ".json"
+        if os.path.exists(out) and os.path.exists(meta):
+            with open(meta, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return {"path": out, "w": int(d["w"]), "h": int(d["h"])}
+        w, h = covpal.cover_rgba(cover_path, out)
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump({"w": w, "h": h}, f)
+        return {"path": out, "w": w, "h": h}
+    except Exception:  # noqa: BLE001
+        return None
+DEFAULT_CUSTOM_COLORS = ["#F1E9DA", "#111111", "#E03C31", "#F2B705"]
 
 
 class LayersDialog(QDialog):
@@ -931,7 +1033,7 @@ class LayersDialog(QDialog):
     param_changed = Signal(str, float)
     bulk_changed = Signal(dict)
 
-    def __init__(self, layers: dict, params: dict, parent=None):
+    def __init__(self, layers: dict, params: dict, parent=None, confirm=False):
         super().__init__(parent)
         self.setWindowTitle(I18N.t("画面图层与参数"))
         self.setModal(False)
@@ -995,8 +1097,12 @@ class LayersDialog(QDialog):
         row2.addWidget(b_all)
         row2.addWidget(b_none)
         row2.addStretch(1)
+        if confirm:
+            b_ok = QPushButton(I18N.t("确定"))
+            b_ok.setObjectName("Primary")
+            b_ok.clicked.connect(self.accept)
+            row2.addWidget(b_ok)
         b_close = QPushButton(I18N.t("关闭"))
-        b_close.setObjectName("Primary")
         b_close.clicked.connect(self.close)
         row2.addWidget(b_close)
         outer.addLayout(row2)
@@ -1177,6 +1283,39 @@ class ElidedLabel(QLabel):
         QLabel.setText(self, fm.elidedText(self._full, Qt.ElideMiddle, w))
 
 
+class UpdateWorker(QThread):
+    """查 GitHub 最新 release，避免阻塞 UI。"""
+    done = Signal(dict)
+    fail = Signal(str)
+
+    def run(self):
+        import urllib.request
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/disk-link/beatsync/releases/latest",
+                headers={"User-Agent": "beatsync-update-check", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                info = json.loads(r.read().decode("utf-8"))
+            self.done.emit(info or {})
+        except Exception as e:  # noqa: BLE001
+            self.fail.emit(str(e))
+
+
+def _ver_tuple(text):
+    out = []
+    for part in str(text or "").lstrip("vV").split("."):
+        num = ""
+        for ch in part:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        out.append(int(num) if num else 0)
+    while len(out) < 3:
+        out.append(0)
+    return tuple(out[:3])
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1191,6 +1330,14 @@ class MainWindow(QMainWindow):
         self.style = "bauhaus"
         self.palette = ""
         self.sections = []
+        self.title = ""
+        self.artist = ""
+        self.album = ""
+        self.year = ""
+        self.cover_path = None
+        self.custom_colors = list(DEFAULT_CUSTOM_COLORS)
+        self.custom_gradient = []
+        self.gradient_angle = 0.0
         self.auto_netease = True
         self._net_worker = None
         self._net_pending = False
@@ -1205,6 +1352,8 @@ class MainWindow(QMainWindow):
         self.phase_nudge = 0.0
         self._pending_state = None
         self._export_queue = []
+        self._exporting = False
+        self._cancel_requested = False
         self._export_job = None
         self._last_out = ""
         self._param_timer = QTimer(self)
@@ -1212,11 +1361,21 @@ class MainWindow(QMainWindow):
         self._param_timer.setInterval(160)
         self._param_timer.timeout.connect(self._write_preview)
         self._proj = None
+        self.recent_projects = []
+        self.setAcceptDrops(True)
+        self._undo = []
+        self._redo = []
+        self._restoring = False
+        self._undo_timer = QTimer(self)
+        self._undo_timer.setInterval(1500)
+        self._undo_timer.timeout.connect(self._auto_snapshot)
+        self._undo_timer.start()
         self._load_ui_state()
 
         self.setStyleSheet(STYLE)
         for key, fn in (("Ctrl+O", self.open_project), ("Ctrl+S", self.save_project),
-                        ("Ctrl+Shift+S", self.save_project_as)):
+                        ("Ctrl+Shift+S", self.save_project_as),
+                        ("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             QShortcut(QKeySequence(key), self, activated=fn)
         root = QWidget()
         self.setCentralWidget(root)
@@ -1250,8 +1409,12 @@ class MainWindow(QMainWindow):
         pmenu.addAction(I18N.t("保存工程\tCtrl+S"), self.save_project)
         pmenu.addAction(I18N.t("工程另存为…\tCtrl+Shift+S"), self.save_project_as)
         pmenu.addSeparator()
+        self.recent_menu = pmenu.addMenu(I18N.t("最近工程"))
+        pmenu.addSeparator()
         pmenu.addAction(I18N.t("选择 ffmpeg…"), self.choose_ffmpeg)
+        pmenu.addSeparator()
         self.btn_project.setMenu(pmenu)
+        self._rebuild_recent_menu()
         head.addWidget(self.btn_project)
         self.btn_lyrics = QPushButton(I18N.t("歌词"))
         self.btn_lyrics.setToolTip(I18N.t("导入 .lrc / 纯文本歌词，自动按时间戳铺到画面上"))
@@ -1306,6 +1469,17 @@ class MainWindow(QMainWindow):
         self.btn_sections.setToolTip(I18N.t("按段落切换版式/配色"))
         self.btn_sections.clicked.connect(self.open_sections)
         head.addWidget(self.btn_sections)
+        self.btn_online = QPushButton(I18N.t("在线"))
+        self.btn_online.setToolTip(I18N.t("从网络获取歌曲信息、封面与配色"))
+        omenu = QMenu(self.btn_online)
+        omenu.addAction(I18N.t("网易云：歌曲信息 + 封面…"), self.fetch_song_meta)
+        omenu.addAction(I18N.t("从封面提取配色…"), self.palette_from_cover)
+        omenu.addSeparator()
+        omenu.addAction(I18N.t("网易云：获取歌词…"), self.open_netease_dialog)
+        omenu.addSeparator()
+        omenu.addAction(I18N.t("检查更新…"), self.check_update)
+        self.btn_online.setMenu(omenu)
+        head.addWidget(self.btn_online)
         self.btn_export = QPushButton(I18N.t("导出视频"))
         self.btn_export.setObjectName("Primary")
         self.btn_export.clicked.connect(self.export_video)
@@ -1354,6 +1528,12 @@ class MainWindow(QMainWindow):
         pcap.setObjectName("Caption")
         prow.addWidget(pcap)
         prow.addStretch(1)
+        self.btn_preview_full = QPushButton("1:1")
+        self.btn_preview_full.setCheckable(True)
+        self.btn_preview_full.setToolTip(I18N.t("预览按导出分辨率渲染：更慢，但与成片逐像素一致"))
+        self.btn_preview_full.setFixedHeight(24)
+        self.btn_preview_full.toggled.connect(self._on_preview_full)
+        prow.addWidget(self.btn_preview_full)
         self.lbl_beat = QLabel("")
         self.lbl_beat.setObjectName("Caption")
         prow.addWidget(self.lbl_beat)
@@ -1367,7 +1547,11 @@ class MainWindow(QMainWindow):
         # ---- 走带 ----
         trans = QHBoxLayout()
         trans.setSpacing(10)
-        self.btn_play = QPushButton("▶")
+        self.btn_play = QPushButton("\u25B6")
+        # 用 Segoe UI Symbol 渲染 ▶/⏸：Segoe UI Emoji 会给暂停键加蓝色圆角底
+        _sym = QFont("Segoe UI Symbol")
+        _sym.setPixelSize(22)
+        self.btn_play.setFont(_sym)
         self.btn_play.setObjectName("Play")
         self.btn_play.setFixedSize(54, 44)
         self.btn_play.clicked.connect(self.toggle_play)
@@ -1442,6 +1626,16 @@ class MainWindow(QMainWindow):
             self.phase_nudge = float(st.get("phase_nudge") or 0.0)
             raw_style = st.get("style")
             self.palette = self._coerce_palette(st.get("palette"))
+            self.title = st.get("title") or ""
+            self.artist = st.get("artist") or ""
+            self.album = st.get("album") or ""
+            self.year = st.get("year") or ""
+            cols = st.get("custom_colors")
+            self.custom_colors = list(cols) if isinstance(cols, list) and len(cols) >= 4 else list(DEFAULT_CUSTOM_COLORS)
+            gs = st.get("custom_gradient")
+            self.custom_gradient = [c for c in gs if isinstance(c, str)][:4] if isinstance(gs, list) else []
+            self.gradient_angle = float(st.get("gradient_angle") or 0.0)
+            self.cover_path = st.get("cover_path") or None
             if not self.palette and raw_style in [k for k, _ in PALETTE_ITEMS]:
                 self.palette = raw_style
             self.style = self._coerce_style(raw_style)
@@ -1452,6 +1646,9 @@ class MainWindow(QMainWindow):
             lp = st.get("lyrics_path")
             if isinstance(lp, str) and lp:
                 self.lyrics_path = lp
+            rp = st.get("recent_projects")
+            if isinstance(rp, list):
+                self.recent_projects = [p for p in rp if isinstance(p, str)][:8]
             for k in pb.PARAMS_DEFAULT:
                 if k in st.get("params", {}):
                     try:
@@ -1466,15 +1663,22 @@ class MainWindow(QMainWindow):
         if (lang == "en") == I18N.is_en():
             return
         self._save_ui_state()
-        argv = [a for a in sys.argv[1:] if a != "--shot"]
+        cmd, env = build_lang_restart(lang)
         try:
-            if getattr(sys, "frozen", False):
-                cmd = [sys.executable] + argv
-            else:
-                cmd = [sys.executable, os.path.abspath(sys.argv[0])] + argv
-            subprocess.Popen(cmd, close_fds=True)
-        finally:
-            QApplication.instance().quit()
+            subprocess.Popen(cmd, close_fds=True, env=env)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, I18N.t("切换语言失败"), str(e))
+            self.cmb_lang.blockSignals(True)
+            self.cmb_lang.setCurrentIndex(self.cmb_lang.findData("en" if I18N.is_en() else "zh"))
+            self.cmb_lang.blockSignals(False)
+            return
+        QApplication.instance().quit()
+
+    def _on_preview_full(self, on):
+        try:
+            self.preview.set_quality(on, at_t=float(getattr(self, "_last_t", 0.0) or 0.0))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _save_ui_state(self):
         try:
@@ -1484,12 +1688,84 @@ class MainWindow(QMainWindow):
                            "bpm_scale": self.bpm_scale, "phase_nudge": self.phase_nudge,
                            "style": self.style, "palette": self.palette,
                            "sections": self.sections,
+                           "title": self.title, "artist": self.artist,
+                           "album": self.album, "year": self.year,
+                           "custom_colors": self.custom_colors,
+                           "custom_gradient": self.custom_gradient, "gradient_angle": self.gradient_angle,
+                           "cover_path": self.cover_path,
                            "auto_netease": self.auto_netease,
                            "lang": "en" if I18N.is_en() else "zh",
+                           "recent_projects": self.recent_projects,
                            "ffmpeg": FFMPEG},
                           f, ensure_ascii=False, indent=1)
         except Exception:  # noqa: BLE001
             pass
+
+    # ---------- 撤销 / 重做 ----------
+    SNAP_KEYS = ("style", "palette", "custom_colors", "custom_gradient", "gradient_angle",
+                 "layers", "params", "sections",
+                 "lyrics", "title", "artist", "album", "year", "cover_path")
+
+    def _snapshot(self):
+        snap = {}
+        for k in self.SNAP_KEYS:
+            v = getattr(self, k, None)
+            snap[k] = copy.deepcopy(v.MODEL if hasattr(v, "MODEL") else v)
+        return snap
+
+    def _auto_snapshot(self):
+        if self._restoring or not getattr(self, "analysis", None):
+            return
+        snap = self._snapshot()
+        if not self._undo or snap != self._undo[-1]:
+            self._undo.append(snap)
+            if len(self._undo) > 60:
+                self._undo.pop(0)
+            self._redo.clear()
+
+    def _restore_snapshot(self, snap):
+        self._restoring = True
+        try:
+            for k in self.SNAP_KEYS:
+                setattr(self, k, copy.deepcopy(snap[k]))
+            self.layers = dict(self.layers)
+            self.params = dict(self.params)
+            self.sections = copy.deepcopy(self.sections or [])
+            self.lyrics = copy.deepcopy(self.lyrics)
+            for cmb, key in ((self.cmb_style, self.style), (self.cmb_palette, self.palette)):
+                idx = cmb.findData(key)
+                if idx >= 0:
+                    cmb.blockSignals(True)
+                    cmb.setCurrentIndex(idx)
+                    cmb.blockSignals(False)
+            self._save_ui_state()
+        finally:
+            self._restoring = False
+        self._rebuild_project()
+
+    def undo(self):
+        if not self._undo:
+            self.lbl_status.setText(I18N.t("没有可撤销的操作"))
+            return
+        cur = self._snapshot()
+        if cur != self._undo[-1]:
+            self._undo.append(cur)
+        target = self._undo.pop()
+        self._redo.append(target)
+        if not self._undo:
+            self.lbl_status.setText(I18N.t("已经是最早的状态"))
+            return
+        self._restore_snapshot(self._undo[-1])
+        self.lbl_status.setText(I18N.t("已撤销（Ctrl+Shift+Z 重做）"))
+
+    def redo(self):
+        if not self._redo:
+            self.lbl_status.setText(I18N.t("没有可重做的操作"))
+            return
+        target = self._redo.pop()
+        self._undo.append(target)
+        self._restore_snapshot(target)
+        self.lbl_status.setText(I18N.t("已重做"))
 
     def _on_param_changed(self, key, value):
         if abs(float(self.params.get(key, value)) - value) < 1e-9:
@@ -1528,20 +1804,23 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self, I18N.t("选择歌词文件"), os.path.dirname(self.lyrics_path or self.audio_path),
             I18N.t("歌词 (*.lrc *.txt);;所有文件 (*)"))
-        if not path:
-            return
+        if path:
+            self.load_lyrics_path(path)
+
+    def load_lyrics_path(self, path):
         got = self._parse_lyrics(path)
         if got is None:
-            return
+            return False
         if not got:
             self.lbl_status.setText(I18N.t("这个文件里没解析出歌词"))
-            return
+            return False
         self.lyrics = got
         self.lyrics_path = path
         self._lyrics_audio = self.audio_path
         self._save_ui_state()
         self._rebuild_project()
         self.lbl_status.setText(I18N.t("已载入 %d 句歌词 · %s") % (len(got), os.path.basename(path)))
+        return True
 
     def use_builtin_lyrics(self):
         self.lyrics = None
@@ -1646,7 +1925,13 @@ class MainWindow(QMainWindow):
                                   layers=self.layers, params=self.params, lyrics=self.lyrics,
                                   bpm=a.bpm * getattr(self, "bpm_scale", 1.0),
                                   phase=a.phase + getattr(self, "phase_nudge", 0.0),
-                                  style=self.style, palette=self.palette, sections=self.sections)
+                                  style=self.style, palette=self.palette, sections=self.sections,
+                             title=self.title or None, artist=self.artist or None,
+                             album=self.album or None, year=self.year or None,
+                             palette_colors=(self.custom_colors if self.palette == "custom" else None),
+                             gradient=(self.custom_gradient if self.palette == "custom" else None),
+                             gradient_angle=self.gradient_angle,
+                             cover=cover_ref(self.cover_path))
             self._write_preview()
         except Exception as e:  # noqa: BLE001
             self.lbl_status.setText(I18N.t("工程生成失败: %s") % e)
@@ -1664,23 +1949,136 @@ class MainWindow(QMainWindow):
         key = self.cmb_palette.itemData(idx)
         if key is None or key == self.palette:
             return
+        if key == "custom" and not self._open_custom_palette():
+            # 取消：回到原来的选择
+            self.cmb_palette.blockSignals(True)
+            keys = [k for k, _ in PALETTE_ITEMS]
+            self.cmb_palette.setCurrentIndex(keys.index(self.palette) if self.palette in keys else 0)
+            self.cmb_palette.blockSignals(False)
+            return
         self.palette = key
         self._save_ui_state()
         self._rebuild_project()
         self.lbl_status.setText(I18N.t("配色已切换：") + self.cmb_palette.currentText())
 
+    # ---------- 自定义配色 / 歌曲信息 ----------
+    def _open_custom_palette(self, colors=None):
+        dlg = CustomPaletteDialog(colors or self.custom_colors, self.cover_path, self,
+                                  gradient=self.custom_gradient,
+                                  gradient_angle=self.gradient_angle)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        self.custom_colors = dlg.result_colors()
+        self.custom_gradient, self.gradient_angle = dlg.result_gradient()
+        self._save_ui_state()
+        return True
+
+    def palette_from_cover(self):
+        if not self.cover_path or not os.path.exists(self.cover_path):
+            if not self.audio_path:
+                self.lbl_status.setText(I18N.t("先打开音频"))
+                return
+            title, artist = pb.split_title(self.audio_path)
+            self.lbl_status.setText(I18N.t("正在网易云找封面：") + title)
+            try:
+                info = lnet.fetch_track_info(title, artist)
+            except Exception as exc:  # noqa: BLE001
+                self.lbl_status.setText(I18N.t("网易云请求失败：") + str(exc))
+                return
+            if not info:
+                self.lbl_status.setText(I18N.t("网易云没找到这首歌"))
+                return
+            self.album = info.get("album") or self.album
+            self.year = info.get("year") or self.year
+            if info.get("cover"):
+                try:
+                    self.cover_path = lnet.download_cover(info["cover"], COVERS_DIR, info.get("id"))
+                except Exception:  # noqa: BLE001
+                    self.cover_path = None
+        if not self.cover_path or not os.path.exists(self.cover_path):
+            self.lbl_status.setText(I18N.t("封面下载失败"))
+            return
+        try:
+            self.custom_colors = covpal.extract_palette(self.cover_path)
+        except Exception as exc:  # noqa: BLE001
+            self.lbl_status.setText(I18N.t("封面提取失败：") + str(exc))
+            return
+        self.palette = "custom"
+        keys = [k for k, _ in PALETTE_ITEMS]
+        self.cmb_palette.blockSignals(True)
+        self.cmb_palette.setCurrentIndex(keys.index("custom"))
+        self.cmb_palette.blockSignals(False)
+        self._save_ui_state()
+        self._rebuild_project()
+        self.lbl_status.setText(I18N.t("已从封面提取配色：") + " ".join(self.custom_colors))
+
+    def fetch_song_meta(self):
+        if not self.audio_path:
+            self.lbl_status.setText(I18N.t("先打开音频"))
+            return
+        title, artist = pb.split_title(self.audio_path)
+        self.lbl_status.setText(I18N.t("正在网易云搜索：") + title)
+        try:
+            info = lnet.fetch_track_info(title, artist)
+        except Exception as exc:  # noqa: BLE001
+            self.lbl_status.setText(I18N.t("网易云请求失败：") + str(exc))
+            return
+        if not info:
+            self.lbl_status.setText(I18N.t("网易云没找到这首歌的信息"))
+            return
+        self.title = info.get("name") or title
+        self.artist = info.get("artists") or artist
+        self.album = info.get("album") or ""
+        self.year = info.get("year") or ""
+        cover = info.get("cover") or ""
+        if cover:
+            try:
+                self.cover_path = lnet.download_cover(cover, COVERS_DIR, info.get("id"))
+            except Exception:  # noqa: BLE001
+                self.cover_path = None
+        self._save_ui_state()
+        self._rebuild_project()
+        msg = I18N.t("已填充：") + f"{self.title} — {self.artist}"
+        if self.album:
+            msg += f" · {self.album}"
+        if self.year:
+            msg += f" ({self.year})"
+        if self.cover_path:
+            msg += " · 封面已下载"
+        self.lbl_status.setText(msg)
+
     # ---------- 外观预设 ----------
+    def _preset_icon(self, palette):
+        bg, ink, accent = prs.PALETTE_HEX.get(palette or "classic", prs.PALETTE_HEX["classic"])
+        pm = QPixmap(26, 26)
+        pm.fill(QColor(bg))
+        pn = QPainter(pm)
+        pn.fillRect(0, 0, 26, 9, QColor(accent))
+        pn.fillRect(16, 9, 10, 17, QColor(ink))
+        pn.end()
+        return QIcon(pm)
+
+    def _preset_bpm_key(self, preset):
+        bpm = self.analysis.bpm if getattr(self, "analysis", None) else 0.0
+        energy = len(preset.get("layers") or {}) * 2 + len(preset.get("params") or {})
+        if bpm >= 115:
+            return -energy
+        if 0 < bpm <= 95:
+            return energy
+        return 0
+
     def _build_preset_menu(self):
+        bpm = self.analysis.bpm if getattr(self, "analysis", None) else 0.0
+        items = [dict(p, _builtin=True) for p in prs.BUILTIN] + [dict(p, _builtin=False) for p in prs.load_custom()]
+        if bpm > 0:
+            items.sort(key=self._preset_bpm_key)
         menu = QMenu(self.btn_presets if hasattr(self, "btn_presets") else None)
-        for _p in prs.BUILTIN:
-            act = menu.addAction(_p["name"])
+        for _i, _p in enumerate(items):
+            star = "★ " if 0 < bpm and _i < 2 else ""
+            act = menu.addAction(self._preset_icon(_p.get("palette")), star + _p["name"])
             act.triggered.connect(lambda _=False, preset=_p: self.apply_preset(preset))
-        custom = prs.load_custom()
-        if custom:
-            menu.addSeparator()
-            for _p in custom:
-                act = menu.addAction(_p.get("name", "?"))
-                act.triggered.connect(lambda _=False, preset=_p: self.apply_preset(preset))
+            if not _p.get("_builtin", True):
+                pass
         menu.addSeparator()
         menu.addAction(I18N.t("保存当前为预设…")).triggered.connect(self.save_preset)
         menu.addAction(I18N.t("导入预设…")).triggered.connect(self.import_presets)
@@ -1755,12 +2153,29 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText(I18N.t("预设已导出：") + os.path.basename(path))
 
     # ---------- 分段 / 分镜 ----------
+    def _edit_section_layers(self, base):
+        """给单个分段编辑图层开关；返回完整 dict，取消返回 None。"""
+        merged = dict(self.layers)
+        if base:
+            for k, v in base.items():
+                if k in merged:
+                    merged[k] = bool(v)
+        dlg = LayersDialog(merged, self.params, self, confirm=True)
+        dlg.setModal(True)
+        dlg.changed.connect(lambda k, v: merged.__setitem__(k, v))
+        dlg.bulk_changed.connect(lambda d: merged.update(d))
+        if dlg.exec() == QDialog.Accepted:
+            return dict(merged)
+        return None
+
     def open_sections(self):
         if not self.analysis:
             self.lbl_status.setText(I18N.t("先打开音频再分段"))
             return
         period = 60.0 / max(1e-6, self.analysis.bpm * max(1e-6, self.bpm_scale))
-        dlg = SectionsDialog(self.sections, period, self.analysis.duration, self)
+        dlg = SectionsDialog(self.sections, period, self.analysis.duration, self,
+                              layers_editor=self._edit_section_layers,
+                              time_provider=lambda: self._last_t)
         if dlg.exec():
             self.sections = dlg.result_sections()
             self._save_ui_state()
@@ -1830,6 +2245,11 @@ class MainWindow(QMainWindow):
             "style": self.style,
             "palette": self.palette,
             "sections": self.sections,
+            "title": self.title, "artist": self.artist,
+            "album": self.album, "year": self.year,
+            "custom_colors": self.custom_colors, "palette_colors": list(self.custom_colors),
+            "gradient_stops": list(self.custom_gradient), "gradient_angle": self.gradient_angle,
+            "cover_path": self.cover_path,
             "slice_start": 0.0,
             "slice_end": None,
         }
@@ -1842,6 +2262,16 @@ class MainWindow(QMainWindow):
         self.style = self._coerce_style(st.get("style"))
         self.palette = self._coerce_palette(st.get("palette"))
         self.sections = st.get("sections") or []
+        self.title = st.get("title") or ""
+        self.artist = st.get("artist") or ""
+        self.album = st.get("album") or ""
+        self.year = st.get("year") or ""
+        cols = st.get("palette_colors") or st.get("custom_colors")
+        self.custom_colors = list(cols) if isinstance(cols, list) and len(cols) >= 4 else list(DEFAULT_CUSTOM_COLORS)
+        gs = st.get("gradient_stops")
+        self.custom_gradient = [c for c in gs if isinstance(c, str)][:4] if isinstance(gs, list) else []
+        self.gradient_angle = float(st.get("gradient_angle") or 0.0)
+        self.cover_path = st.get("cover_path") or None
         if hasattr(self, "cmb_style"):
             _keys = [k for k, _ in STYLE_ITEMS]
             self.cmb_style.setCurrentIndex(_keys.index(self.style) if self.style in _keys else 0)
@@ -1868,14 +2298,17 @@ class MainWindow(QMainWindow):
                  else os.path.dirname(self.audio_path) if self.audio_path else "")
         path, _ = QFileDialog.getOpenFileName(self, I18N.t("打开工程"), start,
                                               I18N.t("beatsync 工程 (*.bsproj);;所有文件 (*)"))
-        if not path:
-            return
+        if path:
+            self._open_project_path(path)
+
+    def _open_project_path(self, path):
         try:
             st = pio.load(path)
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, I18N.t("打不开工程"), str(e))
             return
         self.project_path = os.path.abspath(path)
+        self._remember_project(self.project_path)
         audio = st.get("audio") or self.audio_path
         if audio and os.path.abspath(audio) != os.path.abspath(self.audio_path or ""):
             self._pending_state = st
@@ -1910,8 +2343,90 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, I18N.t("保存失败"), str(e))
             return
         self.project_path = os.path.abspath(path)
+        self._remember_project(self.project_path)
         self._update_title()
         self.lbl_status.setText(I18N.t("工程已保存 · ") + self.project_path)
+
+    def _remember_project(self, path):
+        path = os.path.abspath(path)
+        items = [p for p in self.recent_projects if os.path.abspath(p) != path]
+        items.insert(0, path)
+        self.recent_projects = items[:8]
+        self._save_ui_state()
+        self._rebuild_recent_menu()
+
+    def _rebuild_recent_menu(self):
+        menu = getattr(self, "recent_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        recent = [p for p in self.recent_projects if isinstance(p, str)]
+        if not recent:
+            act = menu.addAction(I18N.t("（暂无）"))
+            act.setEnabled(False)
+            return
+        for path in recent:
+            act = menu.addAction(os.path.basename(path))
+            act.setToolTip(path)
+            act.triggered.connect(lambda _=False, p=path: self._open_recent(p))
+
+    def _open_recent(self, path):
+        if not os.path.exists(path):
+            self.lbl_status.setText(I18N.t("文件不在了：") + path)
+            self.recent_projects = [p for p in self.recent_projects if p != path]
+            self._save_ui_state()
+            self._rebuild_recent_menu()
+            return
+        self._open_project_path(path)
+
+    def check_update(self):
+        self.lbl_status.setText(I18N.t("正在检查更新…"))
+        self._upd = UpdateWorker()
+
+        def on_done(info):
+            latest = str(info.get("tag_name") or "").lstrip("v")
+            if latest and _ver_tuple(latest) > _ver_tuple(APP_VERSION):
+                box = QMessageBox(self)
+                box.setWindowTitle(I18N.t("发现新版本"))
+                box.setText(I18N.t("最新版本：") + "v" + latest)
+                box.setInformativeText(info.get("name") or info.get("html_url") or "")
+                btn = box.addButton(I18N.t("打开发布页"), QMessageBox.ActionRole)
+                box.addButton(QMessageBox.Ok)
+                box.exec()
+                if box.clickedButton() is btn and info.get("html_url"):
+                    QDesktopServices.openUrl(QUrl(info["html_url"]))
+                self.lbl_status.setText(I18N.t("有新版本：") + "v" + latest)
+            else:
+                QMessageBox.information(self, I18N.t("检查更新"),
+                                        I18N.t("已是最新版本 v") + APP_VERSION)
+                self.lbl_status.setText(I18N.t("已是最新版本"))
+
+        def on_fail(err):
+            self.lbl_status.setText(I18N.t("检查更新失败：") + err)
+
+        self._upd.done.connect(on_done)
+        self._upd.fail.connect(on_fail)
+        self._upd.start()
+
+    def dragEnterEvent(self, e):  # noqa: N802
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):  # noqa: N802
+        for url in e.mimeData().urls():
+            path = url.toLocalFile()
+            if not path or not os.path.isfile(path):
+                continue
+            ext = os.path.splitext(path)[1].lower()
+            if ext == ".bsproj":
+                self._open_project_path(path)
+            elif ext in (".lrc", ".txt"):
+                self.load_lyrics_path(path)
+            elif ext in (".flac", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus"):
+                self.load_audio(path)
+            else:
+                self.lbl_status.setText(I18N.t("不支持的文件：") + os.path.basename(path))
+            return
 
     def _update_title(self):
         name = os.path.basename(self.project_path) if self.project_path else I18N.t("未命名工程")
@@ -1958,6 +2473,7 @@ class MainWindow(QMainWindow):
         self.analyze_thread = AnalyzeThread(path)
         self.analyze_thread.done.connect(self.on_analysis)
         self.analyze_thread.fail.connect(lambda e: self.lbl_status.setText(I18N.t("分析失败: ") + e))
+        self.analyze_thread.log.connect(lambda s: print("ANALYZE", s[-400:], flush=True))
         self.analyze_thread.start()
 
     def _elide_path(self, path):
@@ -2006,6 +2522,9 @@ class MainWindow(QMainWindow):
         if not any(k in self.lbl_status.text() for k in ("歌词", "Lyrics", "lyric")):
             self.lbl_status.setText(I18N.t("分析完成 · 空格播放 · ←/→ 跳拍 · 拖波形或进度条定位"))
         self._auto_netease_if_needed(is_builtin, side_loaded)
+        # 分析完成时记一个基线，Ctrl+Z 至少能回到刚打开这首歌的干净状态
+        self._undo = [self._snapshot()]
+        self._redo = []
 
     def toggle_play(self):
         if not self.analysis:
@@ -2013,11 +2532,11 @@ class MainWindow(QMainWindow):
         if self.playing:
             self.player.pause()
             self.playing = False
-            self.btn_play.setText("▶")
+            self.btn_play.setText("\u25B6")
         else:
             self.player.play()
             self.playing = True
-            self.btn_play.setText("⏸")
+            self.btn_play.setText("\u23F8")
 
     def closeEvent(self, e):  # noqa: N802
         try:
@@ -2091,15 +2610,26 @@ class MainWindow(QMainWindow):
         if not self.analysis:
             QMessageBox.warning(self, I18N.t("还没分析完"), I18N.t("等分析完成再导出"))
             return
-        if self.export_thread and self.export_thread.isRunning():
-            self.export_thread.cancel()
+        # 正在导出：这个按钮此时才是「取消」。用状态位判断，别用线程 isRunning（有竞态）
+        if self._exporting:
+            self._cancel_requested = True
+            if self.export_thread and self.export_thread.isRunning():
+                self.export_thread.cancel()
+            self.btn_export.setText(I18N.t("正在取消…"))
+            self.btn_export.setEnabled(False)
             self.lbl_status.setText(I18N.t("正在取消导出…"))
             return
+        # 清理上一次可能残留的按钮状态
+        self.btn_export.setText(I18N.t("导出视频"))
+        self.btn_export.setEnabled(True)
         dlg = ExportDialog(self.analysis.duration, _default_export_path(), self.current_time(), self)
         if not dlg.exec() or not dlg.jobs:
             return
         self._export_queue = list(dlg.jobs)
+        self._exporting = True
+        self._cancel_requested = False
         self.btn_export.setText(I18N.t("取消导出"))
+        self.btn_export.setEnabled(True)
         self.progress.setVisible(True)
         self.progress.setRange(0, 100)
         self._start_next_export()
@@ -2118,7 +2648,13 @@ class MainWindow(QMainWindow):
         th = ExportThread(self.audio_path, self.analysis, job["out"], layers=dict(self.layers),
                           params=dict(self.params), lyrics=self.lyrics,
                           start_sec=job.get("start"), end_sec=job.get("end"),
-                          style=self.style, palette=self.palette, sections=self.sections)
+                          style=self.style, palette=self.palette, sections=self.sections,
+                          title=self.title or None, artist=self.artist or None,
+                          album=self.album or None, year=self.year or None,
+                          palette_colors=(self.custom_colors if self.palette == "custom" else None),
+                          fmt=job.get("format", "mp4"), codec=job.get("codec", "h264"),
+                          crf=job.get("crf", 21), preset=job.get("preset", "veryfast"),
+                          cover=cover_ref(self.cover_path))
         # 让核心拿到同一套 BPM 校正
         th.bpm_scale = self.bpm_scale
         th.phase_nudge = self.phase_nudge
@@ -2127,26 +2663,48 @@ class MainWindow(QMainWindow):
         th.log.connect(lambda s: self.lbl_status.setText(s[:120]))
         th.done.connect(self.on_export_done)
         th.fail.connect(self.on_export_fail)
-        th.start()
+        try:
+            th.start()
+        except Exception as e:  # noqa: BLE001
+            self._reset_export_ui()
+            QMessageBox.critical(self, I18N.t("导出失败"), f"{type(e).__name__}: {e}")
 
     def on_export_progress(self, f, total):
         self.progress.setValue(int(f / max(1, total) * 100))
 
+    def _reset_export_ui(self):
+        self._exporting = False
+        self._cancel_requested = False
+        self._export_queue = []
+        self.progress.setVisible(False)
+        self.btn_export.setText(I18N.t("导出视频"))
+        self.btn_export.setEnabled(True)
+
     def on_export_done(self, path):
         self.progress.setValue(100)
-        self.lbl_status.setText(I18N.t("导出完成: ") + path)
         if self._export_queue:
             self._start_next_export()
             return
-        self.progress.setVisible(False)
-        self.btn_export.setText(I18N.t("导出视频"))
-        QMessageBox.information(self, I18N.t("导出完成"), path)
+        self._reset_export_ui()
+        self.lbl_status.setText(I18N.t("导出完成: ") + path)
+        # 不再弹模态框（会挡住/像卡死），只打开所在目录
+        try:
+            target = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+        except Exception:  # noqa: BLE001
+            pass
 
     def on_export_fail(self, err):
-        self.progress.setVisible(False)
-        self.btn_export.setText(I18N.t("导出视频"))
-        self.lbl_status.setText(I18N.t("导出失败: ") + err)
+        if I18N.t("已取消导出") in err:
+            self._reset_export_ui()
+            self.lbl_status.setText(I18N.t("已取消导出"))
+            return
         left = len(self._export_queue)
+        self._exporting = False
+        self.btn_export.setText(I18N.t("导出视频"))
+        self.btn_export.setEnabled(True)
+        self.progress.setVisible(False)
+        self.lbl_status.setText(I18N.t("导出失败: ") + err)
         if left:
             keep = QMessageBox.question(
                 self, I18N.t("导出失败"),
@@ -2156,10 +2714,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes,
             )
             if keep == QMessageBox.StandardButton.Yes:
+                self._exporting = True
+                self.btn_export.setText(I18N.t("取消导出"))
+                self.progress.setVisible(True)
                 self._start_next_export()
                 return
         self._export_queue = []
         QMessageBox.critical(self, I18N.t("导出失败"), err)
+
 
 
 def _selfcheck_report():
@@ -2192,6 +2754,41 @@ def _selfcheck_report():
         with open(out, "w", encoding="utf-8") as f:
             f.write(text + "\n")
     return text, out
+
+
+
+_RESTART_ENV_DROP_PREFIXES = ("_MEI", "_PYI_", "PYTHON")
+
+
+def build_lang_restart(lang: str):
+    """切换语言后重启自身：过滤旧 --lang，清掉 PyInstaller onefile 继承的环境变量。
+
+    直接 Popen(sys.executable) 会让子进程继承 _MEIPASS2/_PYI_* 等变量，父进程退出时
+    临时解包目录被删，子进程就会报 "Failed to import encodings module"。
+    """
+    argv = [a for a in sys.argv[1:] if a != "--shot"]
+    out = []
+    skip = False
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a == "--lang":
+            skip = True
+            continue
+        if a.startswith("--lang="):
+            continue
+        out.append(a)
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable] + out
+    else:
+        cmd = [sys.executable, os.path.abspath(sys.argv[0])] + out
+    if lang == "en":
+        cmd += ["--lang", "en"]
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(_RESTART_ENV_DROP_PREFIXES)}
+    env["BEATSYNC_LANG"] = lang
+    return cmd, env
 
 
 def main():
@@ -2285,9 +2882,10 @@ def main():
         return
 
     w = MainWindow()
-    if audio:
-        w.load_audio(audio)
     w.show()
+    if audio:
+        # show 之后再载入：分析回调会碰预览/撤销基线，太早会崩
+        QTimer.singleShot(200, lambda: w.load_audio(audio))
 
     if shot:
         def do_shot():
@@ -2302,11 +2900,17 @@ def main():
             # 等 Rust 核心渲完这一帧（预览线程），再截图退出
             QTimer.singleShot(1800, do_shot)
 
+        _waits = {"n": 0}
+
         def wait_analysis():
             if w.analysis:
                 QTimer.singleShot(300, seek_first)
-            else:
-                QTimer.singleShot(200, wait_analysis)
+                return
+            _waits["n"] += 1
+            if _waits["n"] > 15:  # 无音频/分析失败时也别卡死，直接截空界面
+                do_shot()
+                return
+            QTimer.singleShot(200, wait_analysis)
 
         QTimer.singleShot(300, wait_analysis)
 

@@ -24,7 +24,6 @@ from dataclasses import dataclass, asdict, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import lyrics_io
 import lyrics_netease
 
 AUDIO_EXT = (".flac", ".mp3", ".wav", ".m4a", ".ogg", ".aac", ".ape", ".wv", ".wma")
