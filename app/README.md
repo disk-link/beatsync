@@ -20,7 +20,7 @@ Python + PySide6 界面，Rust（tiny-skia）渲染核心，ffmpeg 编码。目�
 
 ```bash
 cd apps/beatsync-py
-python lrc_backfill.py --folder "D:\文件\Music\音乐"            # 先看报告
+python lrc_backfill.py --folder "path\to\music"            # 先看报告
 python lrc_backfill.py --folder "..." --write --overwrite          # 真写（占位文件先备份 .lrc.bak）
 ```
 
@@ -121,7 +121,7 @@ python gui.py
 python - <<'PY'
 from analysis import Analysis
 import project_builder as pb
-a = Analysis(r"D:\文件\Music\音乐\808Monster - MONEY IN MY POCKET.flac")
+a = Analysis(r"path\to\song.flac")
 pb.write(pb.build(a.path, a, "out.mp4"), "project.json")
 PY
 ../beatsync-core/target/release/beatsync-core.exe render --project project.json
@@ -324,7 +324,7 @@ Rust 侧是 `Project.params: HashMap<String,f32>` + `fn pv(p,key,default)`，缺
 from analysis import Analysis
 import project_builder as pb
 
-a = Analysis(r"D:\文件\Music\音乐\808Monster - MONEY IN MY POCKET.flac")
+a = Analysis(r"path\to\song.flac")
 pb.write(pb.build(a.path, a, "out.mp4", style="neon"), "project.json")
 ```
 
