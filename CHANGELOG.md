@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.8.4 — 2026-12-07
+- 修导出崩溃 AttributeError: 'ExportThread' object has no attribute 'custom_gradient'：v2.8.3 新增的自定义渐变只存在主窗口（custom_gradient / gradient_angle），ExportThread.run() 却在读它。现在 ExportThread.__init__ 接收 gradient / gradient_angle，_start_next_export 一并传入；默认空渐变，旧行为不变。
+- 自查：ExportThread 里其余 self.* 属性（pm_scale / phase_nudge）都走 getattr 兜底，没有同类漏传。
+
 ## v2.8.3 — 2026-12-07
 ### 封面图层
 - 封面从「片头 3 秒铺满」改成独立图层「封面」：

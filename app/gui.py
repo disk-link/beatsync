@@ -33,7 +33,7 @@ import cover_palette as covpal
 from editors import LyricsDialog, SectionsDialog, CustomPaletteDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.8.3"
+APP_VERSION = "2.8.4"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -238,6 +238,7 @@ class ExportThread(QThread):
     def __init__(self, audio, analysis, out_path, layers=None, params=None, lyrics=None,
                  start_sec=None, end_sec=None, style=None, palette=None, sections=None,
                  title=None, artist=None, album=None, year=None, palette_colors=None,
+                 gradient=None, gradient_angle=0.0,
                  fmt="mp4", codec="h264", crf=21, preset="veryfast", cover=None):
         super().__init__()
         self.audio = audio
@@ -256,6 +257,10 @@ class ExportThread(QThread):
         self.album = album
         self.year = year
         self.custom_colors = palette_colors
+        # 渐变是调色板之外单独存的（主窗口 self.custom_gradient / gradient_angle），
+        # ExportThread.run() 会读它们，构造时必须带上，否则导出直接 AttributeError
+        self.custom_gradient = list(gradient or [])
+        self.gradient_angle = float(gradient_angle or 0.0)
         self.cover = cover
         self.fmt = fmt
         self.codec = codec
@@ -349,9 +354,9 @@ class ExportThread(QThread):
                              style=self.style, palette=self.palette, sections=self.sections,
                              title=self.title or None, artist=self.artist or None,
                              album=self.album or None, year=self.year or None,
-                             palette_colors=(self.custom_colors if self.palette == "custom" else None),
-                             gradient=(self.custom_gradient if self.palette == "custom" else None),
-                             gradient_angle=self.gradient_angle,
+                             palette_colors=(getattr(self, "custom_colors", None) if self.palette == "custom" else None),
+                             gradient=(getattr(self, "custom_gradient", []) if self.palette == "custom" else None),
+                             gradient_angle=getattr(self, "gradient_angle", 0.0),
                              cover=getattr(self, "cover", None))
             json_path = EXPORT_JSON
             fps = float(proj.get("fps") or 30.0)
@@ -2652,6 +2657,8 @@ class MainWindow(QMainWindow):
                           title=self.title or None, artist=self.artist or None,
                           album=self.album or None, year=self.year or None,
                           palette_colors=(self.custom_colors if self.palette == "custom" else None),
+                          gradient=(self.custom_gradient if self.palette == "custom" else None),
+                          gradient_angle=self.gradient_angle,
                           fmt=job.get("format", "mp4"), codec=job.get("codec", "h264"),
                           crf=job.get("crf", 21), preset=job.get("preset", "veryfast"),
                           cover=cover_ref(self.cover_path))
@@ -2791,6 +2798,32 @@ def build_lang_restart(lang: str):
     return cmd, env
 
 
+
+def _selftest_export():
+    """打包自检：用 2 秒区间 + 自定义渐变导一次 mp4，验证 ExportThread/核心/ffmpeg 路径。"""
+    audio = os.environ.get("BEATSYNC_AUDIO", "")
+    if not audio or not os.path.exists(audio):
+        print("SELFTEST no BEATSYNC_AUDIO")
+        return 2
+    a = Analysis(audio)
+    out = os.path.join(tempfile.gettempdir(), "beatsync-selftest.mp4")
+    try:
+        os.remove(out)
+    except OSError:
+        pass
+    th = ExportThread(
+        audio, a, out, layers=dict(LAYERS_DEFAULT), params=dict(pb.PARAMS_DEFAULT),
+        style="bauhaus", palette="custom", palette_colors=list(DEFAULT_CUSTOM_COLORS),
+        gradient=["#0B0B14", "#3A1D6E", "#FF2E88"], gradient_angle=35.0,
+        fmt="mp4", codec="h264", crf=23, preset="veryfast", start_sec=5.0, end_sec=6.0,
+    )
+    th.start()
+    ok = th.wait(240000)
+    good = bool(ok and os.path.exists(out))
+    print("SELFTEST", "OK" if good else "FAIL", out, os.path.getsize(out) if good else 0)
+    return 0 if good else 1
+
+
 def main():
     if "--selfcheck" in sys.argv:
         app = QApplication(sys.argv)
@@ -2824,6 +2857,8 @@ def main():
         qt_args.append(a)
     app = QApplication(qt_args)
     _install_app_icon(app)
+    if "--selftest-export" in raw_args:
+        return _selftest_export()
     args = raw_args
     shot = None
     at = None
