@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.8.0 — 2026-12-07
+- 布局守卫「布局防遮挡」（默认开）：长歌词/多行且放大时，把文字块限制在安全区，不压四角小字与角标。
+- 预设库扩到 10 套：新增「录像带 · 夜色霓虹」「拼贴 · 磁带胶片」「极简 · 黑白字幕」，都带整套图层/参数。
+- 便携版：新增 onedir eatsync-portable-v2.8.0-win64.zip（免解压、启动更快；体积约 185MB），onefile exe 仍是默认下载。
+- 测试：	ests/ 9 个 pytest 用例（歌词解析、工程文件、预设、分析缓存）在 CI 前本地全绿。
+
 ## v2.7.0 — 2026-12-07
 本版把待办清单里除「竖屏/多分辨率」「多语言」外的功能项基本落地（一次小版本打包）：
 
@@ -16,8 +22,9 @@
 - **分析缓存**：同一首歌第二次打开走磁盘缓存（STFT/BPM 不再重算）。
 
 ## Unreleased
-
-- 开发中的改动先写这里；发版时才改成具体版本号（规则见 VERSIONING.md）。
+- 修导出必崩：ExportThread 重写后，_start_next_export 仍按旧签名传 	itle/artist/album/year/palette_colors/fmt/codec/crf/preset（新类属性全有、__init__ 参数没有），Python 在调用处先抛 NameError: name 'title' is not defined。现改为实例属性注入，导出不再崩。
+- 预设跨工程保留：presets.py 自定义预设只存「自定义项」；.bsproj 升到 project_io v2，layers/params 只存与默认不同项、载入时合并；预设载入改 load_style()，不再把上一首的 layers/params 写进下一个工程。
+- 导出队列允许整首（end_sec=None）。
 
 ## v2.6.0 — 2026-12-07
 - 配色新增 4 套：日落（暖橙/暗紫）、森林（苔绿/树皮）、冰蓝（深海青）、糖果（粉/薄荷/明黄）。
@@ -168,7 +175,7 @@
 - 生命期约 1 拍、最多同时 4 个在空中的（允许重叠），参数「图层 → 参数 → 常驻几何 / 抛掷 → 跟随鼓点密度」（`toss_adaptive`）关掉后回到固定 2 拍、单个抛掷的旧行为。
 - 实测同一首歌：密集段（90s）同帧 3 个在飞、稀疏段（5s）1 个；关闭自适应后密集段仍是 1 个（2 拍）。
 - 内部：起音表 `onsets` 是**帧号**不是秒（`analysis.frame_onsets` 返回 `[(frame, strength)]`），Rust 侧按帧直接用，别乘 fps。
-- 修构建陷阱：部分终端里 `cargo` 不在 `PATH`，要用完整路径（或先把 `~/.cargo/bin` 加进 `PATH`）再重建核心。
+- 修构建陷阱：本机 bash 无 `cargo`，必须 `/c/Users/xrx13/.cargo/bin/cargo.exe` 全路径重建核心。
 
 ## v1.4.1 — 2026-12-06
 - 单文件版排障：预览不再静默空白。核心缺失、启动失败、连续 3 次启动后立即退出、8 秒无响应，都会在预览区和状态栏写明原因与处理办法（把 `beatsync-core.exe` 放同目录或设 `BEATSYNC_CORE`）。

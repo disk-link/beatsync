@@ -1291,7 +1291,20 @@ fn draw_lyric_body(
     let treatment = if total_chars > 32 && treatment_raw == 0 { 4 } else { treatment_raw };
 
     let cx = w / 2.0;
-    let cy = h / 2.0;
+    // 布局守卫：长歌词/多行时把文字块限制在安全区内，避免压住四角小字与角标
+    let block_h = lines.len() as f32 * lh + size * 0.4;
+    let guard_on = pv(p, "layout_guard", 1.0) >= 0.5;
+    let top_safe = h * 0.10;
+    let bot_safe = h * 0.84;
+    let mut cy = h / 2.0;
+    if guard_on {
+        if cy - block_h * 0.5 < top_safe {
+            cy = top_safe + block_h * 0.5;
+        }
+        if cy + block_h * 0.5 > bot_safe {
+            cy = bot_safe - block_h * 0.5;
+        }
+    }
     let mut max_text_w = 0.0f32;
     for l in &lines {
         max_text_w = max_text_w.max(anton.width(size, l));

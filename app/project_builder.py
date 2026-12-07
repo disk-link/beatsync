@@ -102,7 +102,7 @@ PARAMS_DEFAULT = {
     "spec_radius": 236.0, "spec_len": 160.0, "spec_width": 1.0, "spec_alpha": 1.0,
     # 歌词 / 中文条
     "lyric_scale": 1.0, "lyric_hold": 6.0,
-    "lyric_karaoke": 0.0,
+    "lyric_karaoke": 0.0, "layout_guard": 1.0,
     "lyric_by_word": 1.0,
     # 常驻几何 / 抛掷
     "shape_scale": 0.62, "toss_size": 1.0, "toss_adaptive": 1.0,

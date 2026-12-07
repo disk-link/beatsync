@@ -53,6 +53,24 @@ BUILTIN = [
         "params": {"shake_strength": 14, "zoom_amount": 0.028, "rgb_px": 6, "rgb_strength": 0.9,
                    "particle_count": 28, "glitch_amount": 24},
     },
+    {
+        "name": "录像带 · 夜色霓虹",
+        "style": "vhs", "palette": "neon",
+        "layers": {"scanlines": True, "grain": True, "glitch": True, "rain": True, "vignette": True},
+        "params": {"scanline_gap": 4, "scanline_alpha": 0.16, "glitch_amount": 20, "rain_count": 70},
+    },
+    {
+        "name": "拼贴 · 磁带胶片",
+        "style": "zine", "palette": "tape",
+        "layers": {"halftone_wash": True, "dust": True, "grain": True, "letterbox": True},
+        "params": {"grain_strength": 1.2, "halftone_dot": 1.15},
+    },
+    {
+        "name": "极简 · 黑白字幕",
+        "style": "minimal", "palette": "mono",
+        "layers": {"vignette": False, "hatch": False, "grain": True},
+        "params": {"lyric_scale": 1.12, "label_size": 24},
+    },
 ]
 
 

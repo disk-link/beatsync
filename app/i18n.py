@@ -12,6 +12,7 @@ import sys
 LANG = "zh"
 
 EN = {
+    "布局防遮挡": "Layout guard",
     "行 -0.1s": "Line -0.1s",
     "行 +0.1s": "Line +0.1s",
     "逐词高亮": "Highlight by word",

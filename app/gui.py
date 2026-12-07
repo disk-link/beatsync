@@ -33,7 +33,7 @@ import cover_palette as covpal
 from editors import LyricsDialog, SectionsDialog, CustomPaletteDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -853,6 +853,7 @@ PARAM_ITEMS = [
         ("lyric_scale", I18N.t("歌词缩放"), 0.6, 1.8, 0.05, 2),
         ("lyric_hold", I18N.t("单句最多显示(s)"), 0.5, 20, 0.5, 1),
         ("lyric_karaoke", I18N.t("逐字高亮"), 0, 1, 1, 0),
+        ("layout_guard", I18N.t("布局防遮挡"), 0, 1, 1, 0),
         ("lyric_by_word", I18N.t("逐词高亮"), 0, 1, 1, 0),
     ]),
     (I18N.t("常驻几何 / 抛掷"), [
@@ -953,8 +954,8 @@ LAYER_PARAMS = {
     "toss": _pp("toss_size", "toss_adaptive"),
     "rays": _pp("ray_count", "ray_alpha"),
     "grain": _pp("grain_strength"),
-    "lyrics": _pp("lyric_scale", "lyric_hold", "lyric_karaoke", "lyric_by_word"),
-    "zh": _pp("lyric_scale", "lyric_hold", "lyric_karaoke", "lyric_by_word"),
+    "lyrics": _pp("lyric_scale", "lyric_hold", "lyric_karaoke", "lyric_by_word", "layout_guard"),
+    "zh": _pp("lyric_scale", "lyric_hold", "lyric_karaoke", "lyric_by_word", "layout_guard"),
     "intro": [],
     "endfade": [],
     "hatch": _pp("hatch_gap", "hatch_alpha"),
