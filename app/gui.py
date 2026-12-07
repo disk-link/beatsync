@@ -33,7 +33,7 @@ import cover_palette as covpal
 from editors import LyricsDialog, SectionsDialog, CustomPaletteDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.8.2"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
@@ -1337,6 +1337,8 @@ class MainWindow(QMainWindow):
         self.phase_nudge = 0.0
         self._pending_state = None
         self._export_queue = []
+        self._exporting = False
+        self._cancel_requested = False
         self._export_job = None
         self._last_out = ""
         self._param_timer = QTimer(self)
@@ -2220,7 +2222,8 @@ class MainWindow(QMainWindow):
             "sections": self.sections,
             "title": self.title, "artist": self.artist,
             "album": self.album, "year": self.year,
-            "custom_colors": self.custom_colors, "cover_path": self.cover_path,
+            "custom_colors": self.custom_colors, "palette_colors": list(self.custom_colors),
+            "cover_path": self.cover_path,
             "slice_start": 0.0,
             "slice_end": None,
         }
@@ -2237,7 +2240,7 @@ class MainWindow(QMainWindow):
         self.artist = st.get("artist") or ""
         self.album = st.get("album") or ""
         self.year = st.get("year") or ""
-        cols = st.get("custom_colors")
+        cols = st.get("palette_colors") or st.get("custom_colors")
         self.custom_colors = list(cols) if isinstance(cols, list) and len(cols) >= 4 else list(DEFAULT_CUSTOM_COLORS)
         self.cover_path = st.get("cover_path") or None
         if hasattr(self, "cmb_style"):
@@ -2578,15 +2581,26 @@ class MainWindow(QMainWindow):
         if not self.analysis:
             QMessageBox.warning(self, I18N.t("还没分析完"), I18N.t("等分析完成再导出"))
             return
-        if self.export_thread and self.export_thread.isRunning():
-            self.export_thread.cancel()
+        # 正在导出：这个按钮此时才是「取消」。用状态位判断，别用线程 isRunning（有竞态）
+        if self._exporting:
+            self._cancel_requested = True
+            if self.export_thread and self.export_thread.isRunning():
+                self.export_thread.cancel()
+            self.btn_export.setText(I18N.t("正在取消…"))
+            self.btn_export.setEnabled(False)
             self.lbl_status.setText(I18N.t("正在取消导出…"))
             return
+        # 清理上一次可能残留的按钮状态
+        self.btn_export.setText(I18N.t("导出视频"))
+        self.btn_export.setEnabled(True)
         dlg = ExportDialog(self.analysis.duration, _default_export_path(), self.current_time(), self)
         if not dlg.exec() or not dlg.jobs:
             return
         self._export_queue = list(dlg.jobs)
+        self._exporting = True
+        self._cancel_requested = False
         self.btn_export.setText(I18N.t("取消导出"))
+        self.btn_export.setEnabled(True)
         self.progress.setVisible(True)
         self.progress.setRange(0, 100)
         self._start_next_export()
@@ -2620,36 +2634,48 @@ class MainWindow(QMainWindow):
         th.log.connect(lambda s: self.lbl_status.setText(s[:120]))
         th.done.connect(self.on_export_done)
         th.fail.connect(self.on_export_fail)
-        th.start()
+        try:
+            th.start()
+        except Exception as e:  # noqa: BLE001
+            self._reset_export_ui()
+            QMessageBox.critical(self, I18N.t("导出失败"), f"{type(e).__name__}: {e}")
 
     def on_export_progress(self, f, total):
         self.progress.setValue(int(f / max(1, total) * 100))
 
+    def _reset_export_ui(self):
+        self._exporting = False
+        self._cancel_requested = False
+        self._export_queue = []
+        self.progress.setVisible(False)
+        self.btn_export.setText(I18N.t("导出视频"))
+        self.btn_export.setEnabled(True)
+
     def on_export_done(self, path):
         self.progress.setValue(100)
-        self.lbl_status.setText(I18N.t("导出完成: ") + path)
         if self._export_queue:
             self._start_next_export()
             return
-        self.progress.setVisible(False)
-        self.btn_export.setText(I18N.t("导出视频"))
+        self._reset_export_ui()
+        self.lbl_status.setText(I18N.t("导出完成: ") + path)
+        # 不再弹模态框（会挡住/像卡死），只打开所在目录
         try:
             target = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
             QDesktopServices.openUrl(QUrl.fromLocalFile(target))
         except Exception:  # noqa: BLE001
             pass
-        QMessageBox.information(self, I18N.t("导出完成"), path)
 
     def on_export_fail(self, err):
-        self.progress.setVisible(False)
-        self.btn_export.setText(I18N.t("导出视频"))
         if I18N.t("已取消导出") in err:
-            self._export_queue = []
-            self._export_cancelled = False
+            self._reset_export_ui()
             self.lbl_status.setText(I18N.t("已取消导出"))
             return
-        self.lbl_status.setText(I18N.t("导出失败: ") + err)
         left = len(self._export_queue)
+        self._exporting = False
+        self.btn_export.setText(I18N.t("导出视频"))
+        self.btn_export.setEnabled(True)
+        self.progress.setVisible(False)
+        self.lbl_status.setText(I18N.t("导出失败: ") + err)
         if left:
             keep = QMessageBox.question(
                 self, I18N.t("导出失败"),
@@ -2659,10 +2685,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes,
             )
             if keep == QMessageBox.StandardButton.Yes:
+                self._exporting = True
+                self.btn_export.setText(I18N.t("取消导出"))
+                self.progress.setVisible(True)
                 self._start_next_export()
                 return
         self._export_queue = []
         QMessageBox.critical(self, I18N.t("导出失败"), err)
+
 
 
 def _selfcheck_report():

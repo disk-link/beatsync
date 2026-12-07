@@ -12,6 +12,8 @@ import sys
 LANG = "zh"
 
 EN = {
+    "正在取消…": "Cancelling…",
+    "工程已载入 · %s": "Project loaded · %s",
     "布局防遮挡": "Layout guard",
     "行 -0.1s": "Line -0.1s",
     "行 +0.1s": "Line +0.1s",
