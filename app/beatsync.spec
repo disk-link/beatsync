@@ -10,7 +10,15 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtQuickWidgets', 'PySide6.QtQuickControls2',
+        'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtWebChannel',
+        'PySide6.QtWebSockets', 'PySide6.QtNetworkAuth', 'PySide6.QtSql', 'PySide6.QtTest',
+        'PySide6.QtSvg', 'PySide6.QtSvgWidgets', 'PySide6.QtXml', 'PySide6.QtHelp',
+        'PySide6.QtDesigner', 'PySide6.QtOpenGL', 'PySide6.QtOpenGLWidgets',
+        'PySide6.QtPrintSupport', 'PySide6.QtPdf', 'PySide6.QtPdfWidgets',
+        'PySide6.QtCharts', 'PySide6.QtDataVisualization', 'tkinter', 'unittest',
+    ],
     noarchive=False,
     optimize=0,
 )

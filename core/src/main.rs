@@ -15,7 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::sync::OnceLock;
 use std::process::{Command, Stdio};
-use tiny_skia::{BlendMode, Color, FilterQuality, FillRule, LineCap, Paint, PathBuilder, Pattern, Pixmap, SpreadMode, Stroke, Transform};
+use tiny_skia::{BlendMode, Color, FilterQuality, FillRule, IntSize, LineCap, Paint, PathBuilder, Pattern, Pixmap, PixmapPaint, SpreadMode, Stroke, Transform};
 
 type Rgb = (u8, u8, u8);
 
@@ -449,6 +449,14 @@ struct Section {
     layers: Option<Layers>,
 }
 
+/// Python 侧预乘好的原始 RGBA 封面（用于片头背景）。
+#[derive(Deserialize, Clone)]
+struct Cover {
+    path: String,
+    w: u32,
+    h: u32,
+}
+
 #[derive(Deserialize, Clone)]
 struct Project {
     width: u32,
@@ -499,6 +507,9 @@ struct Project {
     /// 配色（classic / neon / acid / mono / tape），缺省=跟随风格
     #[serde(default)]
     palette: Option<String>,
+    /// 片头封面（Python 侧转换好的 RGBA 文件）
+    #[serde(default)]
+    cover: Option<Cover>,
     /// 分段分镜：从 start 秒起切换版式/配色（空=整片统一）
     #[serde(default)]
     sections: Vec<Section>,
@@ -1146,6 +1157,42 @@ fn spectrum(pm: &mut Pixmap, p: &Project, gf: f64, w: f32, h: f32, accent: Rgb) 
     }
 }
 
+/// 高亮前缀的字符数：逐词模式按整词边界取，逐字模式按宽度比例取。
+fn highlight_chars(text: &str, prog: f32, lw: f32, by_word: bool, anton: &Text, size: f32) -> usize {
+    let p = prog.clamp(0.0, 1.0);
+    if by_word {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if words.is_empty() {
+            return 0;
+        }
+        let k = ((p * words.len() as f32) as usize).min(words.len());
+        let mut n = 0usize;
+        for (i, w) in words.iter().enumerate().take(k) {
+            n += w.chars().count();
+            if i + 1 < k {
+                n += 1; // 空格
+            }
+        }
+        n
+    } else {
+        let mut n = 0usize;
+        let mut wsum = 0.0f32;
+        for ch in text.chars() {
+            let adv = {
+                use ab_glyph::ScaleFont;
+                let f = anton.font.as_scaled(PxScale::from(size));
+                f.h_advance(f.glyph_id(ch))
+            };
+            if wsum + adv > p * lw {
+                break;
+            }
+            n += 1;
+            wsum += adv;
+        }
+        n
+    }
+}
+
 fn draw_lyric_body(
     pm: &mut Pixmap,
     p: &Project,
@@ -1282,6 +1329,20 @@ fn draw_lyric_body(
             }
             _ => {
                 // treatment 0：逐字砸进
+                let by_word = pv(p, "lyric_by_word", 1.0) >= 0.5;
+                let kara_on = pv(p, "lyric_karaoke", 0.0) >= 0.5;
+                let hl_n = if kara_on {
+                    let next_t = p
+                        .lyrics
+                        .get(idx as usize + 1)
+                        .map(|l| l.t)
+                        .unwrap_or(line.t + 2.5);
+                    let dur = (next_t - line.t).clamp(0.6, 8.0);
+                    let prog = ((line_age / dur) as f32).clamp(0.0, 1.0);
+                    highlight_chars(l, prog, anton.width(size, l), by_word, anton, size)
+                } else {
+                    0
+                };
                 let mut caret = bx;
                 let mut gi = 0usize;
                 for ch in l.chars() {
@@ -1296,7 +1357,8 @@ fn draw_lyric_body(
                         let in3 = pr * pr * pr;
                         let sc = 1.0 + 0.55 * (1.0 - in3);
                         let rot = if gi % 2 == 0 { -1.0 } else { 1.0 } * 9.0f32.to_radians() * (1.0 - in3);
-                        anton.draw_char_xf(pm, caret, by, size, ch, sc, rot, ink, 1.0);
+                        let c = if gi < hl_n { accent } else { ink };
+                        anton.draw_char_xf(pm, caret, by, size, ch, sc, rot, c, 1.0);
                     }
                     caret += adv + size * 0.04;
                     gi += 1;
@@ -1306,7 +1368,7 @@ fn draw_lyric_body(
     }
 
     // 逐字高亮（karaoke）：按行时长把已唱部分用 accent 覆盖
-    if pv(p, "lyric_karaoke", 0.0) >= 0.5 && treatment != 0 && treatment != 1 {
+    if pv(p, "lyric_karaoke", 0.0) >= 0.5 && treatment != 1 {
         let next_t = p
             .lyrics
             .get(idx as usize + 1)
@@ -1314,24 +1376,13 @@ fn draw_lyric_body(
             .unwrap_or(line.t + 2.5);
         let dur = (next_t - line.t).clamp(0.6, 8.0);
         let prog = ((line_age / dur) as f32).clamp(0.0, 1.0);
+        let by_word = pv(p, "lyric_by_word", 1.0) >= 0.5;
         for (li, l) in lines.iter().enumerate() {
             let lw = anton.width(size, l);
             let bx = cx - lw / 2.0;
             let by = text_top + size * 0.78 + li as f32 * lh;
-            let mut prefix = String::new();
-            let mut wsum = 0.0f32;
-            for ch in l.chars() {
-                let adv = {
-                    use ab_glyph::ScaleFont;
-                    let f = anton.font.as_scaled(PxScale::from(size));
-                    f.h_advance(f.glyph_id(ch))
-                };
-                if wsum + adv > prog * lw {
-                    break;
-                }
-                prefix.push(ch);
-                wsum += adv;
-            }
+            let n = highlight_chars(l, prog, lw, by_word, anton, size);
+            let prefix: String = l.chars().take(n).collect();
             if !prefix.is_empty() {
                 let hl = if treatment == 1 { bg } else { accent };
                 anton.draw_tracked_mode(pm, bx, by, size, 0.005, &prefix, hl, 1.0, false);
@@ -1719,6 +1770,30 @@ fn drawn_dust(pm: &mut Pixmap, t: f32, w: f32, h: f32, ink: Rgb, count: f32) {
     }
 }
 
+fn load_cover(c: &Cover) -> Option<Pixmap> {
+    let data = std::fs::read(&c.path).ok()?;
+    let n = (c.w as usize) * (c.h as usize) * 4;
+    if data.len() != n {
+        return None;
+    }
+    Pixmap::from_vec(data, IntSize::from_wh(c.w, c.h).unwrap())
+}
+
+/// 封面按「铺满裁切」画到整幅画面。
+fn draw_cover_fill(pm: &mut Pixmap, w: f32, h: f32, src: &Pixmap) {
+    let sw = src.width() as f32;
+    let sh = src.height() as f32;
+    if sw <= 0.0 || sh <= 0.0 {
+        return;
+    }
+    let k = (w / sw).max(h / sh);
+    let dw = sw * k;
+    let dh = sh * k;
+    let ts = Transform::from_scale(k, k).post_translate((w - dw) * 0.5, (h - dh) * 0.5);
+    let paint = PixmapPaint { opacity: 1.0, ..PixmapPaint::default() };
+    pm.draw_pixmap(0, 0, src.as_ref(), &paint, ts, None);
+}
+
 fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
     let w = p.width as f32;
     let h = p.height as f32;
@@ -1790,6 +1865,12 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
             }
         } else {
             draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw);
+        }
+        if let Some(cv) = &p.cover {
+            if let Some(src) = load_cover(cv) {
+                draw_cover_fill(&mut pm, w, h, &src);
+                rect(&mut pm, 0.0, 0.0, w, h, bg, 0.55);
+            }
         }
         if intro_title {
             if lay == Lay::Bauhaus {
@@ -2390,7 +2471,9 @@ fn main() {
     // zerolatency：关掉 B 帧/lookahead，管道式逐帧渲染延迟最低
     let mut tune: Option<String> = Some("zerolatency".to_string());
     let mut enc_threads: Option<u32> = None;
-    let mut crf: u32 = 21;
+    let mut crf_opt: Option<u32> = None;
+    let mut format: String = "mp4".to_string();
+    let mut codec: String = "h264".to_string();
     let mut jobs: u32 = std::thread::available_parallelism()
         .map(|n| (n.get() as u32).saturating_sub(2).clamp(1, 6))
         .unwrap_or(2);
@@ -2428,7 +2511,15 @@ fn main() {
             }
             "--crf" => {
                 i += 1;
-                crf = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(18).clamp(0, 51);
+                crf_opt = Some(args.get(i).and_then(|s| s.parse().ok()).unwrap_or(21).clamp(0, 51));
+            }
+            "--format" => {
+                i += 1;
+                format = args.get(i).cloned().unwrap_or_else(|| "mp4".to_string()).to_lowercase();
+            }
+            "--codec" => {
+                i += 1;
+                codec = args.get(i).cloned().unwrap_or_else(|| "h264".to_string()).to_lowercase();
             }
             "--enc-threads" => {
                 i += 1;
@@ -2527,35 +2618,91 @@ fn main() {
         return;
     }
 
+    if format == "frames" {
+        let dir = std::path::PathBuf::from(&p.out);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            eprintln!("建不了帧目录 {}: {e}", dir.display());
+            std::process::exit(2);
+        }
+        let a = start.unwrap_or(0);
+        let b = end.unwrap_or(p.frames).min(p.frames);
+        let total = b.saturating_sub(a).max(1);
+        let t0 = std::time::Instant::now();
+        for f in a..b {
+            let pm = render_frame(&p, f, &fonts);
+            let path = dir.join(format!("frame_{:05}.png", f));
+            match pm.encode_png() {
+                Ok(bytes) => {
+                    if fs::write(&path, bytes).is_err() {
+                        eprintln!("写帧失败 {}", path.display());
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("PNG 编码失败: {e}");
+                    std::process::exit(1);
+                }
+            }
+            let done = f - a + 1;
+            if done % 30 == 0 || done == total {
+                eprintln!("FRAME {} {} {:.0}", done, total, t0.elapsed().as_secs_f64());
+            }
+        }
+        eprintln!("DONE {}", dir.display());
+        return;
+    }
+
     let first = start.unwrap_or(0);
     let last = end.unwrap_or(p.frames).min(p.frames);
     let total = last.saturating_sub(first);
 
+    let is_gif = format == "gif";
+    let hevc = matches!(codec.as_str(), "hevc" | "h265" | "x265");
+    let crf_v = crf_opt.unwrap_or(if hevc { 26 } else { 21 });
+    let vcodec = if hevc { "libx265" } else { "libx264" };
+    let has_audio = !is_gif && !p.audio.trim().is_empty();
     let mut ff_a: Vec<String> = vec![
         "-y".into(), "-loglevel".into(), "error".into(),
         "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
         "-s".into(), format!("{}x{}", p.width, p.height),
         "-r".into(), format!("{}", p.fps),
         "-i".into(), "pipe:0".into(),
-        "-i".into(), p.audio.clone(),
-        "-c:v".into(), "libx264".into(),
-        "-crf".into(), crf.to_string(),
-        "-preset".into(), preset.clone(),
     ];
-    if let Some(t) = &tune {
-        ff_a.push("-tune".into());
-        ff_a.push(t.clone());
+    if is_gif {
+        ff_a.extend([
+            "-vf".into(), "fps=15,split[s0][s1];[s0]palettegen=max_colors=192[p];[s1][p]paletteuse=dither=bayer".into(),
+            "-loop".into(), "0".into(),
+            p.out.clone(),
+        ]);
+    } else {
+        if has_audio {
+            ff_a.extend(["-i".into(), p.audio.clone()]);
+        }
+        ff_a.extend([
+            "-c:v".into(), vcodec.into(),
+            "-crf".into(), crf_v.to_string(),
+            "-preset".into(), preset.clone(),
+        ]);
+        if let Some(t) = &tune {
+            ff_a.push("-tune".into());
+            ff_a.push(t.clone());
+        }
+        if let Some(n) = enc_threads {
+            ff_a.push("-threads".into());
+            ff_a.push(n.to_string());
+        }
+        if hevc {
+            ff_a.extend(["-tag:v".into(), "hvc1".into()]);
+        }
+        ff_a.push("-pix_fmt".into());
+        ff_a.push("yuv420p".into());
+        if has_audio {
+            ff_a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "320k".into(), "-shortest".into()]);
+        }
+        ff_a.push("-movflags".into());
+        ff_a.push("+faststart".into());
+        ff_a.push(p.out.clone());
     }
-    if let Some(n) = enc_threads {
-        ff_a.push("-threads".into());
-        ff_a.push(n.to_string());
-    }
-    ff_a.extend([
-        "-pix_fmt".into(), "yuv420p".into(),
-        "-c:a".into(), "aac".into(), "-b:a".into(), "320k".into(),
-        "-shortest".into(), "-movflags".into(), "+faststart".into(),
-        p.out.clone(),
-    ]);
     let ff = Command::new("ffmpeg")
         .args(&ff_a)
         .stdin(Stdio::piped())

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import colorsys
+import os
 
 from PIL import Image
 
@@ -56,3 +57,26 @@ def extract_palette(path: str, n: int = 10) -> list[str]:
     if accent2 is None:
         accent2 = colors[1] if len(colors) > 1 else accent
     return [_hex(paper), _hex(ink), _hex(accent), _hex(accent2)]
+
+
+def cover_rgba(src, out_path, max_w=900):
+    """把封面转成「预乘 RGBA」原始字节，供 Rust 核心当片头背景（不引图片解码依赖）。"""
+    from PIL import Image
+
+    im = Image.open(src).convert("RGB")
+    if im.width > max_w:
+        im = im.resize((max_w, max(1, round(im.height * max_w / im.width))), Image.LANCZOS)
+    w, h = im.size
+    rgb = im.tobytes()
+    out = bytearray(w * h * 4)
+    for i in range(w * h):
+        r, g, b = rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]
+        # a=255，预乘后仍是原值
+        out[i * 4] = r
+        out[i * 4 + 1] = g
+        out[i * 4 + 2] = b
+        out[i * 4 + 3] = 255
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "wb") as f:
+        f.write(out)
+    return w, h

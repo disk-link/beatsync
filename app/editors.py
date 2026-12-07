@@ -3,10 +3,10 @@ import math
 import os
 
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 import i18n as I18N
 
@@ -16,26 +16,47 @@ PALETTES = [("", I18N.t("跟随全局")), ("classic", I18N.t("经典")), ("neon"
             ("acid", I18N.t("酸性")), ("mono", I18N.t("黑白")), ("tape", I18N.t("磁带"))]
 
 
+class _ReorderTable(QTableWidget):
+    """支持按行拖拽排序的表格：只发信号，由对话框重建行（单元格里是下拉框，Qt 自带的 InternalMove 搬不动控件）。"""
+    movedRow = Signal(int, int)
+
+    def __init__(self, rows, cols, parent=None):
+        super().__init__(rows, cols, parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+
+    def dropEvent(self, e):  # noqa: N802
+        idx = self.indexAt(e.position().toPoint())
+        dst = idx.row() if idx.isValid() else self.rowCount() - 1
+        self.movedRow.emit(self.currentRow(), dst)
+        e.acceptProposedAction()
+
+
 class SectionsDialog(QDialog):
-    def __init__(self, sections, period, duration, parent=None, layers_editor=None):
+    def __init__(self, sections, period, duration, parent=None, layers_editor=None, time_provider=None):
         super().__init__(parent)
         self.setWindowTitle(I18N.t("分段 / 分镜"))
         self.resize(760, 460)
         self._period = max(0.1, float(period))
         self._duration = max(1.0, float(duration))
         self._layers_editor = layers_editor if callable(layers_editor) else None
+        self._time_provider = time_provider if callable(time_provider) else None
         self._loading = True
         v = QVBoxLayout(self)
-        tip = QLabel(I18N.t("从「起始秒」起切换版式/配色；留空=跟随全局。适合按段落切换视觉。"))
+        tip = QLabel(I18N.t("从「起始秒」起切换版式/配色；留空=跟随全局。拖动行可换顺序（时间段不变，只换视觉）。"))
         tip.setWordWrap(True)
         v.addWidget(tip)
 
-        self.table = QTableWidget(0, 4, self)
+        self.table = _ReorderTable(0, 4, self)
         self.table.setHorizontalHeaderLabels([I18N.t("起始秒"), I18N.t("版式"), I18N.t("配色"), I18N.t("特效")])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setColumnWidth(0, 100)
         self.table.setColumnWidth(1, 190)
         self.table.setColumnWidth(2, 170)
+        self.table.movedRow.connect(self._on_row_moved)
         v.addWidget(self.table, 1)
 
         row = QHBoxLayout()
@@ -45,7 +66,10 @@ class SectionsDialog(QDialog):
         b_del.clicked.connect(self._del_row)
         b_clear = QPushButton(I18N.t("清空"))
         b_clear.clicked.connect(lambda: self.table.setRowCount(0))
-        row.addWidget(b_add); row.addWidget(b_del); row.addWidget(b_clear)
+        b_split = QPushButton(I18N.t("在播放头分割"))
+        b_split.setToolTip(I18N.t("按当前播放位置切一段，沿用所在段的版式/配色/特效"))
+        b_split.clicked.connect(self._split_at_playhead)
+        row.addWidget(b_add); row.addWidget(b_del); row.addWidget(b_clear); row.addWidget(b_split)
         row.addStretch(1)
         row.addWidget(QLabel(I18N.t("每")))
         self.spin_bars = QSpinBox(); self.spin_bars.setRange(1, 64); self.spin_bars.setValue(8)
@@ -67,6 +91,41 @@ class SectionsDialog(QDialog):
             self._add_row(float(sec.get("start", 0)), sec.get("style") or "",
                           sec.get("palette") or "", sec.get("layers"))
         self._loading = False
+
+    def _split_at_playhead(self):
+        if not self._time_provider:
+            return
+        try:
+            t = float(self._time_provider())
+        except Exception:  # noqa: BLE001
+            return
+        t = round(max(0.0, min(t, self._duration)), 2)
+        if self.table.rowCount() == 0:
+            self._add_row(t)
+            return
+        rows = []
+        for r in range(self.table.rowCount()):
+            scb = self.table.cellWidget(r, 1)
+            pcb = self.table.cellWidget(r, 2)
+            cl = self.table.cellWidget(r, 3)
+            custom = bool(cl and cl.currentData() == "custom")
+            layers = self.table.item(r, 0).data(Qt.UserRole) if custom else None
+            rows.append((self._row_start(r),
+                         scb.currentData() if scb else "",
+                         pcb.currentData() if pcb else "",
+                         dict(layers) if isinstance(layers, dict) and layers else None))
+        if any(abs(s0 - t) < 0.05 for s0, _a, _b, _c in rows):
+            return
+        src = None
+        for s0, st, pa, ly in sorted(rows):
+            if s0 <= t + 1e-6:
+                src = (st, pa, ly)
+        st, pa, ly = src or ("", "", None)
+        rows.append((t, st, pa, ly))
+        rows.sort(key=lambda x: x[0])
+        self.table.setRowCount(0)
+        for s0, st, pa, ly in rows:
+            self._add_row(s0, st or "", pa or "", dict(ly) if ly else None)
 
     def _next_start(self):
         if self.table.rowCount() == 0:
@@ -105,6 +164,38 @@ class SectionsDialog(QDialog):
             self.table.item(r, 0).setData(Qt.UserRole, dict(layers))
         cl.activated.connect(lambda _i, cb=cl: self._edit_layers(self._row_of(cb)))
         self.table.setCellWidget(r, 3, cl)
+
+    def _rows_data(self):
+        out = []
+        for r in range(self.table.rowCount()):
+            scb = self.table.cellWidget(r, 1)
+            pcb = self.table.cellWidget(r, 2)
+            cl = self.table.cellWidget(r, 3)
+            custom = bool(cl and cl.currentData() == "custom")
+            layers = self.table.item(r, 0).data(Qt.UserRole) if custom else None
+            out.append({"start": self._row_start(r),
+                        "style": scb.currentData() if scb else "",
+                        "palette": pcb.currentData() if pcb else "",
+                        "layers": dict(layers) if isinstance(layers, dict) and layers else None})
+        return out
+
+    def _fill_rows(self, rows):
+        self.table.setRowCount(0)
+        for row in rows:
+            self._add_row(row["start"], row["style"] or "", row["palette"] or "", row.get("layers"))
+
+    def _on_row_moved(self, src, dst):
+        rows = self._rows_data()
+        if not rows or src < 0 or src >= len(rows) or src == dst:
+            return
+        dst = max(0, min(dst, len(rows) - 1))
+        row = rows.pop(src)
+        rows.insert(dst, row)
+        # 时间段不动，只把视觉按新顺序套到这些时间点上
+        starts = sorted(r["start"] for r in rows)
+        for row, st in zip(rows, starts):
+            row["start"] = st
+        self._fill_rows(rows)
 
     def _row_of(self, widget):
         for r in range(self.table.rowCount()):
@@ -197,7 +288,11 @@ class LyricsDialog(QDialog):
         b_dn = QPushButton(I18N.t("下移")); b_dn.clicked.connect(lambda: self._move(1))
         b_now = QPushButton(I18N.t("按播放头"))
         b_now.clicked.connect(self._use_current)
-        for b in (b_add, b_del, b_up, b_dn, b_now):
+        b_m = QPushButton(I18N.t("行 -0.1s"))
+        b_m.clicked.connect(lambda: self._nudge(-0.1))
+        b_p = QPushButton(I18N.t("行 +0.1s"))
+        b_p.clicked.connect(lambda: self._nudge(0.1))
+        for b in (b_add, b_del, b_up, b_dn, b_now, b_m, b_p):
             row.addWidget(b)
         row.addStretch(1)
         text = I18N.t("共 %d 行") % (len(rows) if rows else 0)
@@ -236,6 +331,14 @@ class LyricsDialog(QDialog):
         r = self.table.currentRow()
         if r >= 0:
             self.table.removeRow(r)
+
+    def _nudge(self, delta):
+        r = self.table.currentRow()
+        if r < 0:
+            return
+        t = max(0.0, round(self._row_t(r) + delta, 2))
+        self.table.setItem(r, 0, QTableWidgetItem(f"{t:.2f}"))
+        self.table.setCurrentCell(r, 0)
 
     def _move(self, delta):
         r = self.table.currentRow()

@@ -80,3 +80,13 @@ def save_custom(items):
 
 def all_presets():
     return [dict(p, _builtin=True) for p in BUILTIN] + [dict(p, _builtin=False) for p in load_custom()]
+
+
+# 预设菜单缩略图用的四色（与核心里的配色一致；未知配色回落到经典）
+PALETTE_HEX = {
+    "classic": ("#F1E9DA", "#111111", "#E03C31"),
+    "neon": ("#120A26", "#F7F3E8", "#22E0FF"),
+    "acid": ("#0A0A0A", "#F7F3E8", "#C7F000"),
+    "mono": ("#F4F4F0", "#0E0E0E", "#8A8A8A"),
+    "tape": ("#F0E2BE", "#6B4A2F", "#D9622B"),
+}

@@ -103,6 +103,7 @@ PARAMS_DEFAULT = {
     # 歌词 / 中文条
     "lyric_scale": 1.0, "lyric_hold": 6.0,
     "lyric_karaoke": 0.0,
+    "lyric_by_word": 1.0,
     # 常驻几何 / 抛掷
     "shape_scale": 0.62, "toss_size": 1.0, "toss_adaptive": 1.0,
     # 放射线 / 颗粒
@@ -149,7 +150,8 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
           sections: list | None = None,
           title: str | None = None, artist: str | None = None,
           album: str | None = None, year: str | None = None,
-          palette_colors: list | None = None) -> dict:
+          palette_colors: list | None = None,
+          cover: dict | None = None) -> dict:
     import analysis as _an
     frames = int(a.duration * FPS)
     spec, bands = _an.frame_spec(a, int(FPS), frames + 1)
@@ -181,6 +183,7 @@ def build(audio_path: str, a, out_mp4: str, font: str | None = None, layers: dic
         "lyrics_builtin": builtin,
         # 版式风格：bauhaus / vhs / hud / zine / minimal；配色另存
         "style": style or "bauhaus",
+        "cover": cover,
         "palette": palette or "",
         "sections": sections or [],
         # 分段分镜：[{start, style?, palette?}, ...]，空=整片统一
