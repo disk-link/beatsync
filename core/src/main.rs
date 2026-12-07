@@ -1879,10 +1879,12 @@ fn render_frame(p: &Project, frame: u32, fonts: &Fonts) -> Pixmap {
         } else {
             draw_bg_alt(&mut pm, lay, w, h, ink, accent, bar, t_raw);
         }
-        if let Some(cv) = &p.cover {
-            if let Some(src) = load_cover(cv) {
-                draw_cover_fill(&mut pm, w, h, &src);
-                rect(&mut pm, 0.0, 0.0, w, h, bg, 0.55);
+        if intro {
+            if let Some(cv) = &p.cover {
+                if let Some(src) = load_cover(cv) {
+                    draw_cover_fill(&mut pm, w, h, &src);
+                    rect(&mut pm, 0.0, 0.0, w, h, bg, 0.55);
+                }
             }
         }
         if intro_title {

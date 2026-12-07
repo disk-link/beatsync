@@ -33,7 +33,7 @@ import cover_palette as covpal
 from editors import LyricsDialog, SectionsDialog, CustomPaletteDialog
 from export_dialog import ExportDialog
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.8.1"
 
 PAPER = (0xF1, 0xE9, 0xDA)
 INK = (0x11, 0x11, 0x11)
